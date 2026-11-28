@@ -8,6 +8,7 @@ simulated Win32 and firmware errors.
 from __future__ import annotations
 
 import struct
+import sys
 import unittest
 from typing import List, Optional
 from unittest.mock import patch
@@ -485,6 +486,17 @@ class AsusLaptopAdapterTests(unittest.TestCase):
 class AsusLaptopWin32AcpiTests(unittest.TestCase):
     """Test low-level Win32 ACPI implementation details."""
 
+    @unittest.skipIf(sys.platform == "win32", "checks the guard used off Windows")
+    def test_open_refused_off_windows(self) -> None:
+        from unittest.mock import MagicMock
+        win32 = asus_laptop._Win32Acpi()
+        win32._k32 = MagicMock()
+        with self.assertRaises(OSError) as caught:
+            win32.open_device()
+        self.assertIn("only available on Windows", str(caught.exception))
+        win32._k32.CreateFileW.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "uses Windows-only ctypes functions")
     def test_win32_acpi_error_handling(self) -> None:
         from unittest.mock import MagicMock
         win32 = asus_laptop._Win32Acpi()
