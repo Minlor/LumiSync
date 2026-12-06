@@ -15,8 +15,7 @@ def _detect_compositor() -> str:
     return "x11"
 
 
-# TODO: Should the led option be moved under a different global?
-GENERAL = SimpleNamespace(nled=20, platform=platform.system(), compositor=None)
+GENERAL = SimpleNamespace(platform=platform.system(), compositor=None)
 if GENERAL.platform != "Windows":
     GENERAL.compositor = _detect_compositor()
 
@@ -36,10 +35,6 @@ CONNECTION = SimpleNamespace(
 # enough samples (~1100 at 48 kHz) to separate bass from treble cleanly.
 AUDIO = SimpleNamespace(sample_rate=48000, duration=0.01, music_window=0.023)
 
-# TODO: This needs to change as soon as support for multiple devices
-# is being implemented -> Similar with next as for the devices query?
-COLORS = SimpleNamespace(previous=[], current=[])
-
 # NOTE: Brightness settings for different sync modes (percent)
 BRIGHTNESS = SimpleNamespace(monitor=0.75, music=0.85)
 
@@ -52,6 +47,7 @@ SYNC = SimpleNamespace(
     smoothing=0.55,          # EMA factor 0..1 (higher = snappier, lower = smoother)
     gamma_correct=True,      # average zone pixels in linear light for accurate color
     saturation=1.15,         # >1 makes ambient color pop like DreamView; 1.0 disables
+    monitor_boost=1.0,       # 1.0-1.5; brightens midtones with hue-preserving gain
     delta_threshold=3,       # skip a UDP send when no channel moved more than this
     # Music sync
     music_fps=60,            # cap on how often music frames are emitted

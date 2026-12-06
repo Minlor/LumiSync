@@ -7,14 +7,32 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 from typing import Any, Dict
-
-from colorama import Fore
 
 from .logging import get_logger
 
 # Set up logger for file operations
 logger = get_logger('lumisync_file_ops')
+
+# Windows Defender, the search indexer and backup tools briefly open freshly
+# written files without delete sharing; ``os.replace`` then fails with a
+# PermissionError for a few milliseconds. Retry before giving up.
+REPLACE_RETRIES = 5
+REPLACE_RETRY_DELAY_S = 0.075
+
+
+def replace_with_retry(source: str | os.PathLike[str], destination: str | os.PathLike[str]) -> None:
+    """``os.replace`` that tolerates a short-lived sharing violation."""
+    for attempt in range(REPLACE_RETRIES + 1):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError:
+            if attempt >= REPLACE_RETRIES:
+                raise
+            time.sleep(REPLACE_RETRY_DELAY_S)
+
 
 def write_json(settings: Dict[str, Any], filename: str = "settings.json") -> None:
     """Writes data to a JSON file.
@@ -35,20 +53,20 @@ def write_json(settings: Dict[str, Any], filename: str = "settings.json") -> Non
             json.dump(settings, f, indent=2, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temporary, destination)
+        replace_with_retry(temporary, destination)
         temporary = None
 
-        msg = f"Data written to {filename}"
-        print(f"{Fore.LIGHTGREEN_EX}{msg}")
-        logger.info(msg)
+        logger.info("Data written to %s", filename)
     except Exception as e:
-        error_msg = f"Error writing to {filename}: {str(e)}"
-        print(f"{Fore.RED}{error_msg}")
-        logger.error(error_msg, exc_info=True)
+        logger.error("Error writing to %s: %s", filename, e, exc_info=True)
         raise
     finally:
         if temporary is not None:
-            os.unlink(temporary)
+            try:
+                os.unlink(temporary)
+            except OSError:
+                # Never mask the original write error with a cleanup failure.
+                logger.warning("Could not remove temporary file %s", temporary)
 
 def read_json(filename: str = "settings.json") -> Dict[str, Any]:
     """Reads data from a JSON file.

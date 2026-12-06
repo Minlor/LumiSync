@@ -62,41 +62,45 @@ def average_zone_colors(
     mapping: Sequence[dict],
     *,
     gamma_correct: bool = True,
+    channel_order: str = "RGB",
 ) -> List[RGB]:
-    """Average the pixels inside each mapped zone of an RGB frame.
+    """Average the pixels inside each mapped zone of a captured frame.
 
     Args:
-        frame: ``(H, W, 3)`` uint8 array in RGB order (as produced by
-            :meth:`ScreenGrab.capture_array`).
+        frame: ``(H, W, 3)`` or ``(H, W, 4)`` uint8 array.
         mapping: normalized edge rectangles, one per LED zone.
         gamma_correct: average in linear light for perceptually accurate color.
+        channel_order: ``"RGB"`` or ``"BGRA"``. Keeping the native BGRA buffer
+            avoids copying a full frame just to swap channels; only the small
+            sampled sub-rectangles are reordered.
 
     Returns:
         One ``(r, g, b)`` tuple per zone.
     """
     if frame is None or frame.size == 0:
         return [(0, 0, 0) for _ in mapping]
+    if not mapping:
+        return []
 
+    # A reversed channel view reads BGRA as RGB without copying, so each zone
+    # is one strided slice. The per-zone means are converted back to sRGB in
+    # one batched call instead of a handful of tiny NumPy calls per zone.
+    channels = slice(2, None, -1) if str(channel_order or "RGB").upper() == "BGRA" else slice(0, 3)
     height, width = frame.shape[:2]
-    colors: List[RGB] = []
-    for rect in mapping:
+    means = np.empty((len(mapping), 3), dtype=np.float32 if gamma_correct else np.float64)
+    for index, rect in enumerate(mapping):
         x1, y1, x2, y2 = _zone_bounds(rect, width, height)
-        sub = frame[y1:y2, x1:x2, :3]
-
-        step_y = max(1, sub.shape[0] // _MAX_SAMPLES_PER_AXIS)
-        step_x = max(1, sub.shape[1] // _MAX_SAMPLES_PER_AXIS)
-        sub = sub[::step_y, ::step_x].reshape(-1, 3)
-
+        step_y = max(1, (y2 - y1) // _MAX_SAMPLES_PER_AXIS)
+        step_x = max(1, (x2 - x1) // _MAX_SAMPLES_PER_AXIS)
+        sub = frame[y1:y2:step_y, x1:x2:step_x, channels]
         if gamma_correct:
-            linear = _SRGB_TO_LINEAR[sub]
-            mean_linear = linear.mean(axis=0)
-            srgb = _linear_to_srgb(mean_linear) * 255.0
+            means[index] = _SRGB_TO_LINEAR[sub].reshape(-1, 3).mean(axis=0)
         else:
-            srgb = sub.mean(axis=0)
+            means[index] = sub.reshape(-1, 3).mean(axis=0)
 
-        rgb = np.clip(np.rint(srgb), 0, 255).astype(int)
-        colors.append((int(rgb[0]), int(rgb[1]), int(rgb[2])))
-    return colors
+    srgb = _linear_to_srgb(means) * 255.0 if gamma_correct else means
+    rgb = np.clip(np.rint(srgb), 0, 255).astype(int)
+    return [(int(r), int(g), int(b)) for r, g, b in rgb.tolist()]
 
 
 def apply_saturation(colors: Sequence[RGB], factor: float) -> List[RGB]:
@@ -107,7 +111,7 @@ def apply_saturation(colors: Sequence[RGB], factor: float) -> List[RGB]:
     Govee's DreamView presents it.
     """
     if factor == 1.0:
-        return [tuple(int(c) for c in color) for color in colors]
+        return [(int(color[0]), int(color[1]), int(color[2])) for color in colors]
 
     result: List[RGB] = []
     for color in colors:
@@ -135,8 +139,54 @@ def apply_brightness(colors: Sequence[RGB], factor: float) -> List[RGB]:
     ]
 
 
+def boost_curve(peak: float, factor: float) -> float:
+    """Soft-knee tone curve for a zone's brightest channel (both 0..255).
+
+    ``t * k / (1 + (k - 1) * t)`` rises with slope ``k`` from black, maps full
+    scale to full scale and is strictly increasing, so dark zones are lifted
+    while highlights keep their gradation instead of all clipping to 255.
+    """
+    factor = float(factor)
+    t = max(0.0, min(1.0, float(peak) / 255.0))
+    if factor <= 1.0:
+        return t * 255.0
+    return t * factor / (1.0 + (factor - 1.0) * t) * 255.0
+
+
+def apply_brightness_boost(colors: Sequence[RGB], factor: float) -> List[RGB]:
+    """Lift midtones without exceeding the LED's per-channel ceiling.
+
+    A plain ``r * factor, g * factor, b * factor`` clips the strongest channel
+    first, which pulls saturated colors toward white. This runs each zone's
+    brightest channel through :func:`boost_curve` and scales all three channels
+    by the same amount, so the hue is preserved and highlights stay graded.
+
+    Apply it before :func:`apply_brightness`: the brightness slider is the
+    ceiling, and boosting afterwards would push a capped frame back to 255.
+    """
+    factor = float(factor)
+    if factor <= 1.0:
+        return [(int(color[0]), int(color[1]), int(color[2])) for color in colors]
+
+    result: List[RGB] = []
+    for color in colors:
+        peak = max(color[0], color[1], color[2])
+        if peak <= 0:
+            result.append((0, 0, 0))
+            continue
+        scale = boost_curve(peak, factor) / float(peak)
+        result.append(
+            (
+                max(0, min(255, int(round(color[0] * scale)))),
+                max(0, min(255, int(round(color[1] * scale)))),
+                max(0, min(255, int(round(color[2] * scale)))),
+            )
+        )
+    return result
+
+
 def colors_changed(
-    previous: Sequence[RGB],
+    previous: Optional[Sequence[RGB]],
     current: Sequence[RGB],
     threshold: int,
 ) -> bool:
@@ -186,7 +236,14 @@ class ColorSmoother:
     Each :meth:`update` nudges the held color toward the new target by ``alpha``.
     One call == one frame == one packet, so smoothing happens on the color value
     rather than by flooding the strip with interpolated packets.
+
+    ``dt`` (seconds since the previous update) makes the fade time-based: at
+    the 45 fps reference rate the behaviour is unchanged, but a slower transport
+    (Tuya paint strokes run at only a few fps) gets a correspondingly larger
+    per-frame step, so a fade still completes in the same wall-clock time.
     """
+
+    REFERENCE_INTERVAL = 1.0 / 45.0
 
     def __init__(self, alpha: float = 0.55, count: int = 0) -> None:
         self.alpha = float(max(0.0, min(1.0, alpha)))
@@ -197,14 +254,18 @@ class ColorSmoother:
     def reset(self, count: int = 0) -> None:
         self._state = np.zeros((count, 3), dtype=np.float32) if count else None
 
-    def update(self, target: Sequence[RGB]) -> List[RGB]:
+    def update(self, target: Sequence[RGB], dt: float | None = None) -> List[RGB]:
         target_arr = np.asarray(target, dtype=np.float32).reshape(-1, 3)
+        alpha = self.alpha
+        if dt is not None and dt > 0 and 0.0 < alpha < 1.0:
+            # Same exponential decay per unit time as the reference frame rate.
+            alpha = 1.0 - (1.0 - alpha) ** max(0.0, dt / self.REFERENCE_INTERVAL)
         if self._state is None or self._state.shape[0] != target_arr.shape[0]:
             # Count changed (or first frame): snap to the target so we don't fade
             # in from black on start or on a segment-count change.
             self._state = target_arr.copy()
         else:
-            self._state += (target_arr - self._state) * self.alpha
+            self._state += (target_arr - self._state) * alpha
 
         rounded = np.clip(np.rint(self._state), 0, 255).astype(int)
         return [(int(row[0]), int(row[1]), int(row[2])) for row in rounded]

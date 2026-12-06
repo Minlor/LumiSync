@@ -99,10 +99,7 @@ ipython_config.py
 Pipfile.lock
 
 # UV
-#   Similar to Pipfile.lock, it is generally recommended to include uv.lock in version control.
-#   This is especially recommended for binary packages to ensure reproducibility, and is more
-#   commonly ignored for libraries.
-uv.lock
+#   uv.lock is committed: release builds must be reproducible.
 
 # poetry
 #   Similar to Pipfile.lock, it is generally recommended to include poetry.lock in version control.
@@ -180,6 +177,11 @@ cython_debug/
 # Project specific ignores
 .idea/
 *.json
+# Backups and atomic-write temp files beside settings.json (may hold keys).
+*.json.bak
+*.json.*.tmp
+# Git Bash (msys) crash dumps.
+*.stackdump
 # Local agent notes; product setup belongs in README.md.
 docs/
 
@@ -192,3 +194,8 @@ docs/
 *.etl
 *.etl.tmp
 govee-*.log
+
+# Build archives are produced locally (see packaging/); never commit them.
+*.zip
+*.7z
+*.rar

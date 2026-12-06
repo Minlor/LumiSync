@@ -1,25 +1,23 @@
 """LumiSync entry point.
 
 Default behavior (no args): launch the GUI.
-Use `--cli` for the legacy interactive terminal menu.
-Direct subcommands (`--monitor`, `--music`, `--test`) bypass the menu.
+Use ``--monitor`` or ``--music`` for headless sync.
 """
 
 import argparse
 import os
-import subprocess
 import sys
 from pathlib import Path
-from threading import Thread, Event
+from threading import Event, Thread
+from typing import Any, Callable, List, Optional, Sequence
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = "lumisync"
 
-import colorama
-from colorama import Fore
-
-from . import connection
+from . import connection, devices, led_mapping
+from .config.sync_settings import SyncSettings
+from .device import as_device
 from .utils.logging import setup_logger
 
 logger = setup_logger("lumisync")
@@ -39,32 +37,217 @@ def _launch_gui() -> int:
         from .gui import run_gui
     except ImportError as e:
         logger.error("Failed to load GUI module", exc_info=True)
-        print(f"{Fore.RED}GUI module failed to load: {e}")
-        print("Run with --cli to use the terminal menu instead.")
+        print(f"GUI module failed to load: {e}")
+        print("Run 'lumisync --check-gui' to diagnose the installation.")
         return 1
     run_gui()
     return 0
 
 
-def _connect_for_cli():
-    """Connect and return (server, devices) for CLI sync paths."""
-    server, devices = connection.connect()
-    logger.info(f"Found {len(devices)} device(s)")
-    return server, devices
+def _cli_sync_settings() -> SyncSettings:
+    """Load the same persisted preferences the GUI uses."""
+    try:
+        data = devices.get_data(refresh=False)
+        return SyncSettings.from_mapping(data.get("sync"))
+    except Exception:
+        logger.warning("Could not read sync settings; using defaults", exc_info=True)
+        return SyncSettings.from_options()
+
+
+def _discover_for_cli():
+    """Return a server and the saved + discovered devices for headless sync."""
+    saved = devices.get_data(refresh=False)
+    saved_devices = list(saved.get("devices", []))
+    server, discovered = connection.connect()
+    # Lighting on this PC's USB (RGB Fusion 2) is found the same way the GUI's
+    # Find Devices finds it, so a headless sync can target it too.
+    discovered = list(discovered) + devices.discover_local_hardware()
+    if discovered:
+        return server, devices.merge_discovered_devices(saved_devices, discovered)
+    return server, saved_devices
+
+
+def _gui_settings() -> Any:
+    """The GUI's QSettings store, readable without a running GUI (or None)."""
+    try:
+        from PySide6.QtCore import QSettings
+    except ImportError:
+        return None
+    try:
+        override = os.environ.get("LUMISYNC_SETTINGS_INI", "").strip()
+        if override:
+            return QSettings(override, QSettings.Format.IniFormat)
+        return QSettings("Minlor", "LumiSync")
+    except Exception:
+        return None
+
+
+def _saved_mode_device_ids(mode: str) -> List[str]:
+    """Device ids the GUI saved as this mode's sync targets (may be empty)."""
+    settings = _gui_settings()
+    if settings is None:
+        return []
+    try:
+        value = settings.value(f"sync/{mode}/devices", None)
+    except Exception:
+        return []
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [item for item in value.split(",") if item]
+    try:
+        return [str(item) for item in value if item]
+    except TypeError:
+        return []
+
+
+def _select_cli_targets(mode: str, candidates: Sequence[Any]) -> List[Any]:
+    """Pick the devices to sync: local-streaming devices, the GUI's choice first."""
+    from .drivers.registry import capabilities_for_device
+
+    streaming = []
+    for device in candidates:
+        try:
+            if capabilities_for_device(device).supports_streaming:
+                streaming.append(device)
+        except Exception:
+            logger.warning("Skipping a device whose capabilities could not be read", exc_info=True)
+
+    saved_ids = _saved_mode_device_ids(mode)
+    if saved_ids:
+        by_id = {}
+        for device in streaming:
+            by_id.setdefault(as_device(device).identity, device)
+        chosen = [by_id[device_id] for device_id in saved_ids if device_id in by_id]
+        if chosen:
+            return chosen
+        print(
+            f"The {mode} sync targets saved in the app were not found; "
+            "syncing every local device instead."
+        )
+    return streaming
+
+
+def _cli_mapping_provider() -> Optional[Callable[[int, float], List[led_mapping.NormalizedRect]]]:
+    """Read the LED mapping saved in the app's LED Mapping tab, like the GUI."""
+    if _gui_settings() is None:
+        return None
+
+    def provider(segment_count: int, aspect_ratio: float) -> List[led_mapping.NormalizedRect]:
+        settings = _gui_settings()
+        if settings is None:
+            return led_mapping.generate_screen_mapping(segment_count, aspect_ratio)
+        return led_mapping.load_mapping_from_settings(settings, segment_count, aspect_ratio)
+
+    return provider
+
+
+def _watch_for_enter(prompt: str, pressed: Event) -> None:
+    """Set ``pressed`` when Enter is hit; without a console, only Ctrl+C stops."""
+
+    def wait() -> None:
+        try:
+            input(prompt)
+        except (EOFError, OSError, RuntimeError):
+            print("No console input available; press Ctrl+C to stop sync.")
+            return
+        pressed.set()
+
+    Thread(target=wait, name="sync-input", daemon=True).start()
+
+
+def _run_cli_sync(
+    server,
+    selected,
+    mode: str,
+    settings: SyncSettings,
+    *,
+    mapping_provider: Optional[Callable[[int, float], List[led_mapping.NormalizedRect]]] = None,
+) -> int:
+    """Run one session until Enter / Ctrl+C, or until the session ends by itself.
+
+    Exit status is 0 when the user stopped a running sync (even if some
+    devices failed to start) and 1 when no device started or the session
+    ended on its own.
+    """
+    from .sync.session import SyncSession
+
+    stop_event = Event()
+    started = Event()
+    user_stopped = Event()
+
+    def on_started(count: int) -> None:
+        started.set()
+
+    session = SyncSession(
+        mode,
+        selected,
+        settings,
+        server=server,
+        stop_event=stop_event,
+        mapping_provider=mapping_provider,
+        on_status=print,
+        on_error=print,
+        on_started=on_started,
+    )
+
+    def run():
+        try:
+            session.run()
+        except Exception as exc:
+            logger.error("CLI sync failed: %s", exc)
+            print(f"Sync failed: {exc}")
+
+    thread = Thread(daemon=True, target=run, name="sync")
+    thread.start()
+    _watch_for_enter(f"{mode.capitalize()} sync running. Press Enter to exit... ", user_stopped)
+    try:
+        # Watch the session too: if it ends by itself (no device could start,
+        # a fatal capture error) the CLI exits instead of waiting for Enter.
+        while thread.is_alive() and not user_stopped.is_set():
+            thread.join(0.25)
+    except KeyboardInterrupt:
+        user_stopped.set()
+    finally:
+        stop_event.set()
+        thread.join(35)  # Bound connection/write/disconnect completion before exit.
+    if thread.is_alive():
+        logger.error("CLI sync is still waiting for a device operation to finish")
+        return 1
+    if not user_stopped.is_set():
+        if started.is_set():
+            print(f"{mode.capitalize()} sync stopped unexpectedly.")
+        else:
+            print(f"No device could start {mode} sync.")
+        return 1
+    return 0
 
 
 def _start_sync(mode: str) -> int:
-    """Start monitor or music sync in a thread; block on Enter."""
+    """Start monitor or music sync in a thread; block until Enter or it ends."""
     server = None
     try:
-        server, devices = _connect_for_cli()
-        if not devices:
-            print(f"{Fore.RED}No devices found.")
-            return 1
+        if mode == "monitor":
+            from .sync.monitor import capture_supported
 
-        return _run_cli_sync(server, devices[0], mode)
+            supported, reason = capture_supported()
+            if not supported:
+                print(reason)
+                return 1
+        server, candidates = _discover_for_cli()
+        selected = _select_cli_targets(mode, candidates)
+        if not selected:
+            print("No devices found that support screen or music sync over a local connection.")
+            return 1
+        return _run_cli_sync(
+            server,
+            selected,
+            mode,
+            _cli_sync_settings(),
+            mapping_provider=_cli_mapping_provider() if mode == "monitor" else None,
+        )
     except Exception as e:
-        logger.critical(f"Sync error: {e}", exc_info=True)
+        logger.critical("Sync error: %s", e, exc_info=True)
         return 1
     finally:
         if server is not None:
@@ -72,56 +255,6 @@ def _start_sync(mode: str) -> int:
                 server.close()
             except Exception:
                 pass
-
-
-def _run_cli_sync(server, device, mode: str) -> int:
-    from .sync import monitor, music
-    sync = monitor if mode == "monitor" else music
-    stop_event = Event()
-    failures = []
-    def run():
-        try:
-            sync.start(server, device, stop_event)
-        except Exception as exc:
-            failures.append(exc)
-            logger.error("CLI sync failed: %s", exc)
-            print(f"Sync failed: {exc}")
-    thread = Thread(daemon=True, target=run, name="sync")
-    thread.start()
-    try:
-        input(f"{Fore.GREEN}{mode.capitalize()} sync running. Press Enter to exit...")
-    finally:
-        stop_event.set()
-        thread.join(35)  # Bound connection/write/disconnect completion before exit.
-    if thread.is_alive():
-        logger.error("CLI sync is still waiting for a device operation to finish")
-        return 1
-    return 1 if failures else 0
-
-
-def _run_tests() -> int:
-    """List tests and run the chosen one."""
-    files = list(enumerate(os.listdir("tests"), 1))
-    print(
-        f"{Fore.LIGHTYELLOW_EX}Choose test to run:\n{Fore.YELLOW}"
-        + "\n".join([f"{i}) {x}" for i, x in files])
-    )
-    test = input("Test: ")
-    try:
-        choice = int(test)
-    except ValueError:
-        print(f"{Fore.RED}Invalid selection")
-        return 1
-    for i, x in files:
-        if i == choice:
-            try:
-                subprocess.run(["python", f"tests/{x}"], check=True)
-                return 0
-            except subprocess.CalledProcessError as e:
-                logger.error(f"Test {x} failed (exit {e.returncode})", exc_info=True)
-                return e.returncode
-    print(f"{Fore.RED}No test with that number")
-    return 1
 
 
 def _check_integrations() -> int:
@@ -178,62 +311,19 @@ def _check_gui() -> int:
         return 1
 
 
-def _run_cli_menu() -> int:
-    """The legacy interactive terminal menu (--cli)."""
-    server = None
-    try:
-        server, devices = _connect_for_cli()
-
-        colorama.init(True)
-        print(Fore.MAGENTA + f"Welcome to {Fore.LIGHTBLUE_EX}LumiSync!")
-        print(Fore.YELLOW + "Please select a option:")
-        print(Fore.GREEN + "1) Monitor Sync\n2) Music Sync\n3) Launch GUI\n9) Run test")
-
-        mode = input("")
-        logger.info(f"User selected mode: {mode}")
-        match mode:
-            case "1" | "2":
-                if not devices:
-                    print(f"{Fore.RED}No devices found.")
-                    return 1
-                return _run_cli_sync(server, devices[0], "monitor" if mode == "1" else "music")
-            case "3":
-                # Close discovery server before handing off to the GUI
-                if server is not None:
-                    server.close()
-                    server = None
-                return _launch_gui()
-            case "9":
-                if server is not None:
-                    server.close()
-                    server = None
-                return _run_tests()
-            case _:
-                input(Fore.RED + "Invalid option!\nPress Enter to exit...")
-                return 1
-    except Exception as e:
-        logger.critical(f"Critical error in CLI: {e}", exc_info=True)
-        return 1
-    finally:
-        if server is not None:
-            try:
-                server.close()
-            except Exception:
-                pass
-
-
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="lumisync",
         description="Sync smart lights and pixel panels with your screen and audio. Default: launch GUI.",
     )
     g = p.add_mutually_exclusive_group()
-    g.add_argument("--cli", "-c", action="store_true", help="Open the interactive terminal menu instead of the GUI.")
     g.add_argument("--monitor", action="store_true", help="Start monitor sync directly (headless).")
     g.add_argument("--music", action="store_true", help="Start music sync directly (headless).")
-    g.add_argument("--test", action="store_true", help="Run the test selector.")
     g.add_argument("--check-integrations", action="store_true", help="Check vendor integration dependencies offline.")
     g.add_argument("--check-gui", action="store_true", help="Check GUI startup with isolated settings and no device connections.")
+    g.add_argument("--quit", action="store_true", help="Ask a running LumiSync instance to quit.")
+    # Used by the sign-in entry: start the GUI hidden in the system tray.
+    p.add_argument("--minimized", action="store_true", help="Start the GUI in the system tray.")
     return p
 
 
@@ -243,18 +333,17 @@ def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
 
-    if args.cli:
-        sys.exit(_run_cli_menu())
     if args.monitor:
         sys.exit(_start_sync("monitor"))
     if args.music:
         sys.exit(_start_sync("music"))
-    if args.test:
-        sys.exit(_run_tests())
     if args.check_integrations:
         sys.exit(_check_integrations())
     if args.check_gui:
         sys.exit(_check_gui())
+    if args.quit:
+        from .gui.utils.single_instance import request_existing_quit
+        sys.exit(0 if request_existing_quit() else 1)
 
     # Default: GUI. No discovery here — the GUI handles its own.
     sys.exit(_launch_gui())

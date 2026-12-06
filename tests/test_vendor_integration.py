@@ -33,7 +33,7 @@ from lumisync.gui.controllers.sync_controller import SyncController
 from lumisync.gui.dialogs.accounts_dialog import AccountsDialog
 from lumisync.gui.views.draw_view import DrawView
 from lumisync.gui.views.modes_view import ModesView
-from lumisync.gui.widgets.device_card import DeviceCard
+from lumisync.gui.widgets.device_card import DeviceCard, describe_device_status
 from lumisync.gui.widgets.device_inspector import DeviceInspector
 from lumisync.utils.file_operations import write_json
 
@@ -100,7 +100,7 @@ class TuyaLanTests(unittest.TestCase):
         adapter = TuyaLightAdapter({})
         adapter._dev = Mock()
         adapter._dev.set_value.return_value = {"Err": "914", "Error": "wrong key"}
-        with self.assertRaisesRegex(RuntimeError, "did not accept"):
+        with self.assertRaisesRegex(RuntimeError, "local key"):
             adapter.set_power(True)
 
     def test_imported_white_light_does_not_send_colour_or_mode_dps(self):
@@ -272,10 +272,12 @@ class QtIntegrationTests(unittest.TestCase):
         state = controller.get_device_state_at(0)
         self.assertFalse(state["power_on"])
         self.assertEqual(state["status_source"], "error")
-        self.assertEqual(DeviceInspector._status_copy(state), ("Command failed", "warning", "Command rejected"))
+        status = describe_device_status(state)
+        self.assertEqual((status.text, status.tone, status.tooltip), ("Command failed", "warning", "Command rejected"))
         card = DeviceCard(0, device)
         card.set_state(state)
-        self.assertEqual(card.state_detail_label.text(), "Command failed")
+        self.assertEqual(card.status_label.text(), "Command failed")
+        self.assertEqual(card.status_label.toolTip(), "Command rejected")
         card.deleteLater()
 
     def test_failed_zone_save_keeps_the_in_memory_layout(self):
@@ -284,7 +286,7 @@ class QtIntegrationTests(unittest.TestCase):
         controller.devices = [original]
         with patch("lumisync.gui.controllers.device_controller.devices.get_data", return_value={}), patch("lumisync.gui.controllers.device_controller.devices.writeJSON", side_effect=OSError("disk error")):
             self.assertFalse(controller.set_zone_count_at(0, 20))
-        self.assertIs(controller.devices[0], original)
+        self.assertEqual(controller.devices[0], original)
         self.assertEqual(original["segment_count_override"], 10)
 
     def test_zone_change_rejects_active_output_and_unsupported_transports(self):
@@ -341,7 +343,7 @@ class QtIntegrationTests(unittest.TestCase):
             controller._on_tuya_scan_finished([{"device_id": "bulb", "ip": "192.0.2.1", "protocol_version": "3.5"}, {"device_id": "unknown", "ip": "192.0.2.2"}], None)
         self.assertEqual(len(controller.devices), 1)
         self.assertEqual(controller.devices[0]["transport"], "tuya")
-        self.assertEqual(controller.devices[0]["protocol_version"], "3.5")
+        self.assertEqual(controller.devices[0]["protocol_version"], 3.5)
 
     def test_account_refresh_and_local_scan_preserve_all_switch_gangs(self):
         controller = self.controller()
@@ -576,7 +578,7 @@ class QtIntegrationTests(unittest.TestCase):
         self.assertTrue(inspector.color_controls.isHidden())
         self.assertTrue(inspector.default_button.isHidden())
         self.assertTrue(inspector.energy.isHidden())
-        self.assertEqual(inspector.brightness_value.text(), "Not reported")
+        self.assertEqual(inspector.brightness_value.text(), "—")
         self.assertEqual(inspector.zones_value.text(), "Light switch · power control")
         self.assertIn("manual controls", inspector.connection_combo.itemText(0))
         card.deleteLater()
@@ -610,13 +612,18 @@ class QtIntegrationTests(unittest.TestCase):
 
     def test_headless_monitor_exits_and_closes_when_stop_is_requested(self):
         from lumisync.sync import monitor
+        from lumisync.sync import session as sync_session
+
         adapter = Mock()
         adapter.capabilities.segment_count = 1
         adapter.capabilities.max_update_hz = 5
         adapter.capabilities.supports_streaming = True
         event = threading.Event()
         event.set()
-        with patch.object(monitor, "create_adapter", return_value=adapter), patch.object(monitor, "ScreenGrab"):
+        with (
+            patch.object(sync_session.pool, "acquire", return_value=adapter),
+            patch.object(sync_session.monitor, "ScreenGrab"),
+        ):
             monitor.start(object(), {}, event)
         adapter.set_segments.assert_not_called()
         adapter.end_stream.assert_called_once()

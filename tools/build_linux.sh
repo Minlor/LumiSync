@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Build a Linux AppImage of LumiSync.
 #
-# Steps: create a build venv, install the app + PyInstaller, build the onedir
-# bundle from the shared spec, assemble an AppDir, and pack it with
-# appimagetool into dist/LumiSync-x86_64.AppImage.
+# Steps: create a locked build venv with uv, build the onedir bundle from the
+# shared spec, assemble an AppDir, and pack it with appimagetool into
+# dist/LumiSync-x86_64.AppImage, plus dist/LumiSync-x86_64.AppImage.tar.gz,
+# which keeps the executable bit through a download.
 #
 # Env vars:
-#   PYTHON=python3.12   interpreter to build with (default: python3)
+#   PYTHON=3.12         interpreter or version for uv to build with (default:
+#                       $UV_PYTHON, else 3.12; uv downloads it if missing).
+#                       Not plain python3: Ubuntu 22.04 ships 3.10, and the
+#                       project needs 3.11+.
 #   RUN_TESTS=1         run the unit suite (offscreen Qt) before packaging
 #
 # Build on the oldest Ubuntu you want to support — the resulting AppImage is
@@ -18,7 +22,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-PYTHON="${PYTHON:-python3}"
+PYTHON="${PYTHON:-${UV_PYTHON:-3.12}}"
 DIST="$ROOT/dist"
 BUILD="$ROOT/build/linux"
 VENV="$BUILD/venv"
@@ -26,21 +30,23 @@ APPDIR="$BUILD/LumiSync.AppDir"
 
 step() { printf '\n==> %s\n' "$1"; }
 
-step "Creating build virtualenv"
+step "Installing the locked build environment"
+if ! command -v uv >/dev/null 2>&1; then
+    echo "uv is required for reproducible builds. See https://docs.astral.sh/uv/" >&2
+    exit 1
+fi
 rm -rf "$VENV"
-"$PYTHON" -m venv "$VENV"
-# shellcheck disable=SC1091
-. "$VENV/bin/activate"
-python -m pip install --upgrade pip wheel
-python -m pip install -e "$ROOT" pyinstaller
+UV_PROJECT_ENVIRONMENT="$VENV" uv sync \
+    --frozen --no-dev --project "$ROOT" --group build --python "$PYTHON"
+PY="$VENV/bin/python"
 
 if [ "${RUN_TESTS:-0}" = "1" ]; then
     step "Running unit tests"
-    QT_QPA_PLATFORM=offscreen python -m unittest discover -s "$ROOT/tests"
+    QT_QPA_PLATFORM=offscreen "$PY" -m unittest discover -s "$ROOT/tests"
 fi
 
 step "Building PyInstaller onedir bundle"
-python -m PyInstaller \
+"$PY" -m PyInstaller \
     --noconfirm --clean \
     --distpath "$DIST" \
     --workpath "$BUILD/pyinstaller" \
@@ -82,6 +88,15 @@ mkdir -p "$DIST"
 # --appimage-extract-and-run avoids needing FUSE on the build host (e.g. CI).
 ARCH=x86_64 "$TOOL" --appimage-extract-and-run \
     "$APPDIR" "$DIST/LumiSync-x86_64.AppImage"
+chmod 0755 "$DIST/LumiSync-x86_64.AppImage"
+
+step "Packing the download archive"
+# A browser download or a GitHub artifact zip never keeps the executable bit,
+# so the raw AppImage always needs chmod +x. A tar archive keeps the mode:
+# extracting it gives a file that runs straight away.
+tar -C "$DIST" --owner=0 --group=0 --numeric-owner \
+    -czf "$DIST/LumiSync-x86_64.AppImage.tar.gz" LumiSync-x86_64.AppImage
 
 step "Done"
 echo "Built: $DIST/LumiSync-x86_64.AppImage"
+echo "       $DIST/LumiSync-x86_64.AppImage.tar.gz (keeps the executable bit)"

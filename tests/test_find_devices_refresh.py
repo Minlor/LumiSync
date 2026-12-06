@@ -1,6 +1,7 @@
 """Combined discovery refreshes every linked account without hardware writes."""
 
 import os
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -10,6 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication
 
+from lumisync import devices
 from lumisync.gui.controllers.device_controller import DeviceController
 from lumisync.accounts.tuya import normalize_devices
 from lumisync.gui.views.devices_view import DevicesView
@@ -22,12 +24,21 @@ class FindDevicesRefreshTests(unittest.TestCase):
 
     def controller(self):
         with patch("lumisync.gui.controllers.device_controller.devices.get_data", return_value={"devices": [], "selectedDevice": 0}):
-            return DeviceController()
+            controller = DeviceController()
+        # Each controller subscribes to the process-wide Tuya presence feed.
+        # Leaving it subscribed lets a later test's beat reach this unpatched
+        # controller, which then saves its fixture over settings.json.
+        self.addCleanup(controller.shutdown)
+        return controller
 
     def start_search(self, controller, accounts):
         tasks = []
 
         def start(action, completed):
+            if action is devices.discover_local_hardware:
+                # The no-network USB lighting search: nothing attached here.
+                completed([], None)
+                return Mock()
             tasks.append((action, completed))
             return Mock()
 
@@ -38,6 +49,29 @@ class FindDevicesRefreshTests(unittest.TestCase):
             controller.find_devices()
             controller.find_devices()  # Repeated presses cannot duplicate the requests.
         return tasks
+
+    def test_usb_lighting_is_found_without_a_network(self):
+        controller = self.controller()
+        board = {"device_id": "rgbfusion2-048d-5702", "name": "Board lighting",
+                 "transport": "usb", "type": "rgb_fusion2", "device_kind": "motherboard"}
+        finished = []
+        controller.device_search_finished.connect(finished.append)
+
+        def start(action, completed):
+            self.assertIs(action, devices.discover_local_hardware)
+            completed([dict(board)], None)
+            return Mock()
+
+        with patch.object(controller, "get_accounts", return_value=[]), \
+                patch.object(controller, "_local_network_available", return_value=False), \
+                patch.object(controller, "_start_ble_scan", return_value=False), \
+                patch.object(controller, "refresh_device_states"), \
+                patch.object(controller._store, "save"), \
+                patch("lumisync.gui.controllers.device_controller.start_task", side_effect=start):
+            controller.find_devices()
+        self.assertEqual([d.get("transport") for d in controller.devices], ["usb"])
+        self.assertEqual(finished[0]["new_devices"], 1)
+        self.assertFalse(finished[0]["lan"]["available"])
 
     def test_find_devices_reads_every_account_and_finishes_with_a_status_refresh(self):
         controller = self.controller()
@@ -162,6 +196,68 @@ class FindDevicesRefreshTests(unittest.TestCase):
         self.assertEqual(controller.devices[0]["cloud_transport"], "tuya_cloud")
         self.assertFalse(controller._combined_search_active)
 
+    def _strip(self, ip="192.168.0.44"):
+        return {"transport": "tuya", "device_id": "strip-1", "ip": ip,
+                "name": "Battletron", "local_key_ref": "fixture-key-reference"}
+
+    def test_presence_beat_from_a_new_address_saves_the_moved_light(self):
+        controller = self.controller()
+        controller.devices = [self._strip()]
+        statuses = []
+        controller.status_updated.connect(statuses.append)
+        with patch.object(controller, "_load_settings_safe", return_value={"devices": []}),                 patch("lumisync.gui.controllers.device_controller.devices.writeJSON") as write,                 patch("lumisync.gui.controllers.device_controller.pool.close") as closed:
+            controller._on_tuya_device_seen("strip-1", "192.168.0.19")
+            controller._on_tuya_device_seen("strip-1", "192.168.0.19")  # later beats change nothing
+            controller._on_tuya_device_seen("someone-else", "192.168.0.50")
+        self.assertEqual(controller.devices[0]["ip"], "192.168.0.19")
+        write.assert_called_once()
+        self.assertEqual(write.call_args.args[0]["devices"][0]["ip"], "192.168.0.19")
+        closed.assert_called_once()
+        self.assertEqual(statuses, ["Battletron: now at 192.168.0.19"])
+
+    def test_presence_beat_waits_while_the_light_is_streaming(self):
+        controller = self.controller()
+        controller.devices = [self._strip()]
+        with patch.object(controller, "is_device_busy", return_value=True),                 patch("lumisync.gui.controllers.device_controller.devices.writeJSON") as write:
+            controller._on_tuya_device_seen("strip-1", "192.168.0.19")
+        write.assert_not_called()
+        self.assertEqual(controller.devices[0]["ip"], "192.168.0.44")
+
+    def test_presence_beats_reach_the_controller_from_the_listener_thread(self):
+        from lumisync.drivers import tuya_presence
+
+        controller = self.controller()
+        with patch.object(controller, "_on_tuya_device_seen") as seen:
+            # Queued connections re-bind the slot at emit time; reconnect it.
+            controller.tuya_device_seen.disconnect()
+            controller.tuya_device_seen.connect(seen)
+            thread = threading.Thread(target=tuya_presence._notify, args=("strip-1", "192.168.0.19"))
+            thread.start()
+            thread.join()
+            QTest.qWait(50)
+        seen.assert_called_once_with("strip-1", "192.168.0.19")
+        controller.shutdown()
+        self.assertNotIn(controller._presence_callback, tuya_presence._subscribers)
+
+    def test_tuya_lan_scan_frees_the_presence_port_and_shares_what_it_found(self):
+        from lumisync.drivers import tuya_presence
+
+        events = []
+
+        def scan(**kwargs):
+            events.append("scan")
+            return {"192.168.0.19": {"gwId": "strip-1", "ip": "192.168.0.19", "version": "3.5"}}
+
+        registry = tuya_presence.PresenceRegistry()
+        released = Mock()
+        released.return_value.__enter__ = lambda *_: events.append("released")
+        released.return_value.__exit__ = lambda *_: events.append("listening")
+        with patch("tinytuya.deviceScan", side_effect=scan),                 patch.object(tuya_presence, "released_port", released),                 patch.object(tuya_presence, "registry", registry):
+            found = DeviceController._scan_tuya_lan()
+        self.assertEqual(events, ["released", "scan", "listening"])
+        self.assertEqual(found, [{"device_id": "strip-1", "ip": "192.168.0.19", "protocol_version": "3.5"}])
+        self.assertEqual(registry.address("strip-1"), "192.168.0.19")
+
     def test_compact_devices_view_opens_details_without_squeezing_the_card_grid(self):
         controller = self.controller()
         controller.devices = [{"mac": "fixture-switch", "name": "Hall switch", "device_kind": "light_switch",
@@ -188,14 +284,20 @@ class FindDevicesRefreshTests(unittest.TestCase):
             QTest.qWait(240)
             self.assertFalse(view.main_column.isHidden())
             self.assertTrue(view.inspector_scroll.isVisible())
+            # The old per-transport status panel is gone; problems are InfoBars.
+            self.assertFalse(hasattr(view, "accounts_status"))
+            self.assertFalse(hasattr(view, "search_status"))
+            controller.set_account_issue({"id": "lsc", "provider": "lsc_account",
+                                          "label": "LSC Smart Connect · m•••@•••.com"}, "Sign in again.")
             view._on_search_finished({"accounts": {"total": 3, "refreshed": 2, "found": 4, "errors": ["LSC: Sign in again."]}})
-            self.assertIn("2 of 3", view.accounts_status.text())
-            self.assertIn("Sign in again", view.accounts_status.toolTip())
+            self.assertFalse(view.account_info_bar.isHidden())
+            self.assertIn("LSC Smart Connect", view.account_info_bar.title())
+            self.assertEqual(view.account_info_bar.message(), "Sign in again.")
             view._stop_inspector_animation()
             view.close()
             view.deleteLater()
 
-    def test_refresh_reordering_preserves_the_open_device_and_group_choices(self):
+    def test_refresh_reordering_preserves_the_open_device(self):
         controller = self.controller()
         first = {"model": "Same model", "device_id": "first", "transport": "lan", "ip": "192.0.2.1"}
         second = {"model": "Same model", "device_id": "second", "transport": "lan", "ip": "192.0.2.2"}
@@ -208,16 +310,13 @@ class FindDevicesRefreshTests(unittest.TestCase):
             view.show()
             self.app.processEvents()
             view._open_inspector(1)
-            view._selected = {1}
             controller.devices = [second, first]
             view._rebuild_cards()
             self.assertEqual(view._inspected_index, 0)
-            self.assertEqual(view._selected, {0})
             self.assertEqual(view.inspector._device["device_id"], "second")
             controller.devices = [first]
             view._rebuild_cards()
             self.assertEqual(view._inspected_index, -1)
-            self.assertFalse(view._selected)
             self.assertTrue(view.main_column.isVisible())
             view.close()
             view.deleteLater()

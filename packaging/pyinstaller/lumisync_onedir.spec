@@ -1,10 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import re
 import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import (
-    collect_all,
+    collect_data_files,
     collect_dynamic_libs,
     collect_submodules,
 )
@@ -13,9 +14,52 @@ from PyInstaller.utils.hooks import (
 ROOT = Path(SPECPATH).resolve().parents[1]
 
 
+def _version_file():
+    """Generate Windows file-version metadata from the package version."""
+    text = (ROOT / "lumisync" / "__init__.py").read_text(encoding="utf-8")
+    match = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+    version = match.group(1) if match else "1.0.0"
+    parts = [int(part) for part in re.findall(r"\d+", version)[:4]]
+    while len(parts) < 4:
+        parts.append(0)
+    numeric = tuple(parts[:4])
+    content = f"""VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers={numeric},
+    prodvers={numeric},
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo([
+      StringTable('040904B0', [
+        StringStruct('CompanyName', 'Minlor'),
+        StringStruct('FileDescription', 'LumiSync'),
+        StringStruct('FileVersion', '{version}'),
+        StringStruct('InternalName', 'LumiSync'),
+        StringStruct('LegalCopyright', 'Copyright (C) 2026 Minlor'),
+        StringStruct('OriginalFilename', 'LumiSync.exe'),
+        StringStruct('ProductName', 'LumiSync'),
+        StringStruct('ProductVersion', '{version}')
+      ])
+    ]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+"""
+    path = ROOT / "build" / "pyinstaller" / "version_info.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return str(path)
+
+
 def safe_collect_submodules(package_name):
     try:
-        return collect_submodules(package_name)
+        return collect_submodules(package_name, on_error="ignore")
     except Exception:
         return []
 
@@ -28,9 +72,17 @@ def safe_collect_dynamic_libs(package_name):
 
 
 def safe_collect_all(package_name):
-    """Return (datas, binaries, hiddenimports) for a package, or empty lists."""
+    """Return (datas, binaries, hiddenimports) for a package, or empty lists.
+
+    ``on_error="ignore"`` keeps platform-specific submodules (e.g. bleak's
+    macOS backend on a Windows build) from emitting collection warnings.
+    """
     try:
-        return collect_all(package_name)
+        return (
+            collect_data_files(package_name),
+            collect_dynamic_libs(package_name),
+            collect_submodules(package_name, on_error="ignore"),
+        )
     except Exception:
         return [], [], []
 
@@ -46,16 +98,13 @@ datas = [
 ]
 
 binaries = []
-binaries += safe_collect_dynamic_libs("cv2")
 binaries += safe_collect_dynamic_libs("dxcam")
 binaries += safe_collect_dynamic_libs("soundcard")
 
 hiddenimports = []
-hiddenimports += safe_collect_submodules("cv2")
 hiddenimports += safe_collect_submodules("lumisync")
 hiddenimports += safe_collect_submodules("dxcam")
 hiddenimports += [
-    "cv2",
     "PySide6.QtCore",
     "PySide6.QtGui",
     "PySide6.QtNetwork",
@@ -65,19 +114,36 @@ hiddenimports += [
     "pythoncom",
     "pywintypes",
     "soundcard",
+    # Windows Firewall check (lumisync/gui/utils/firewall.py) imports these
+    # inside a function; listing them keeps the COM client in the bundle.
+    "win32com",
+    "win32com.client",
+    "win32com.client.dynamic",
     "win32timezone",
 ]
 
 # Device transports are bundled so the frozen app controls every supported
 # device family. bleak's Windows backend lives in the separate winrt.* packages,
 # and tinytuya pulls its own crypto deps — collect_all grabs their submodules,
-# data files, and dynamic libs so nothing is missing at runtime.
+# data files, and dynamic libs so nothing is missing at runtime. soundcard's
+# Linux backend reads pulseaudio.py.h from its package directory at import
+# time, so its data files must ship or music sync fails on Linux AppImages.
 for _pkg in ("bleak", "winrt", "tinytuya", "requests", "certifi", "cryptography",
-             "keyring", "qrcode", "tuya_sharing", "paho.mqtt"):
+             "keyring", "qrcode", "tuya_sharing", "paho.mqtt", "soundcard"):
     _d, _b, _h = safe_collect_all(_pkg)
     datas += _d
     binaries += _b
     hiddenimports += _h
+
+# Wayland Monitor sync: the portal handshake uses jeepney (pure Python), and
+# wayland_capture imports it by name at runtime, which PyInstaller cannot see.
+# The screen stream is read by the host's GStreamer (gst-launch-1.0 or
+# PyGObject), so no Qt Multimedia or FFmpeg libraries are bundled.
+if sys.platform.startswith("linux"):
+    _d, _b, _h = safe_collect_all("jeepney")
+    datas += _d
+    binaries += _b
+    hiddenimports += _h + ["jeepney", "jeepney.io.blocking"]
 
 # Pillow's PyInstaller hook drags in tkinter (and the tcl/tk runtime) via
 # PIL.ImageTk even though the GUI is pure Qt, and its AVIF codec is an 8 MB
@@ -88,6 +154,8 @@ excludes = [
     "PIL.ImageTk",
     "PIL.AvifImagePlugin",
     "PIL._avif",
+    # macOS-only BLE backend; importing it on Windows raises (missing objc).
+    "bleak.backends.corebluetooth",
 ]
 
 a = Analysis(
@@ -122,8 +190,6 @@ _WINDOWS_BLOAT_MARKERS = (
     # Software-OpenGL fallback; the widgets UI renders with Qt's raster
     # engine and never requests OpenGL.
     "opengl32sw.dll",
-    # cv2's video-file codecs; cv2 only processes in-memory screen captures.
-    "opencv_videoio_ffmpeg",
     # Qt Quick/QML stack, pulled in only by the virtual-keyboard input
     # plugin — a desktop widgets app uses neither.
     "qt6qml",
@@ -169,6 +235,7 @@ exe = EXE(
     disable_windowed_traceback=False,
     argv_emulation=False,
     icon=str(ROOT / "lumisync" / "gui" / "resources" / "icons" / "app.ico"),
+    version=_version_file(),
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
