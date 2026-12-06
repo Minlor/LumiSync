@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..controllers.background import delete_joined_worker
 from ..widgets.pixel_canvas import PixelCanvas
 from ..widgets.product_controls import ProductComboBox
 from ...drivers import pool
@@ -516,7 +517,6 @@ class DrawView(QWidget):
         self._worker.finished.connect(self._on_send_finished)
         self._worker.finished.connect(self._thread.quit)
         # Clear references only once the thread has actually stopped.
-        self._thread.finished.connect(self._worker.deleteLater)
         self._thread.finished.connect(self._clear_thread_refs, Qt.ConnectionType.QueuedConnection)
         self._thread.start()
         self.controller.mark_device_output(
@@ -556,6 +556,7 @@ class DrawView(QWidget):
         if not thread.wait(0):
             QTimer.singleShot(1, self._clear_thread_refs)
             return
+        delete_joined_worker(self._worker)
         self._worker = None
         self._thread = None
         thread.deleteLater()

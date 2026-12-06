@@ -1,13 +1,32 @@
 """Short I/O tasks owned by Qt's application-wide pool, with queued UI results."""
 
 import traceback
+from typing import Any
 
+import shiboken6
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from ...accounts.errors import AccountError
 from ...utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+def delete_joined_worker(worker: Any) -> None:
+    """Destroy a QThread worker on the GUI thread once its thread has joined.
+
+    Call it only after ``thread.wait(0)`` returned true. Never release a
+    worker with ``thread.finished -> worker.deleteLater``: that runs ~QObject
+    on the worker thread, where Qt holds a signal/slot mutex while PySide
+    takes the GIL for the sending QThread's ``disconnectNotify`` override.
+    Those mutexes come from a small shared pool, so any GUI-thread Qt call
+    that holds the GIL and locks a colliding mutex (``QObject.sender()``, a
+    label's text change) deadlocks with it. Deleting from Python keeps the
+    GIL held for the whole destructor, so it never waits for the GIL under a
+    Qt lock.
+    """
+    if isinstance(worker, QObject) and shiboken6.isValid(worker):
+        shiboken6.delete(worker)
 
 
 class TaskSignals(QObject):

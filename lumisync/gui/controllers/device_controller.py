@@ -16,7 +16,7 @@ from ...utils.logging import get_logger
 from ...drivers import pool, tuya_presence
 from ...drivers.registry import create_adapter, is_cloud, capabilities_for_device, lighting_options
 from ..utils.device_identity import is_pc_hardware
-from .background import start_task
+from .background import delete_joined_worker, start_task
 from .command_queue import CoalescingCommandQueue
 from .device_admin import DeviceAdminMixin
 from .device_store import DeviceStore, SettingsReloaded
@@ -355,8 +355,10 @@ class DeviceController(DeviceAdminMixin, QObject):
         if not thread.wait(0):
             QTimer.singleShot(1, retry)
             return
+        worker = getattr(self, worker_field)
         setattr(self, worker_field, None)
         setattr(self, thread_field, None)
+        delete_joined_worker(worker)
         thread.deleteLater()
 
     def _status_running(self) -> bool:
@@ -385,6 +387,7 @@ class DeviceController(DeviceAdminMixin, QObject):
             # actually joined without blocking the GUI.
             QTimer.singleShot(1, self._clear_status_refs)
             return
+        delete_joined_worker(self.status_worker)
         self.status_worker = None
         self.status_thread = None
         if thread is not None:
@@ -419,6 +422,7 @@ class DeviceController(DeviceAdminMixin, QObject):
             # Same native-join guard as _clear_status_refs.
             QTimer.singleShot(1, self._clear_account_status_refs)
             return
+        delete_joined_worker(self.account_status_worker)
         self.account_status_worker = None
         self.account_status_thread = None
         if thread is not None:
@@ -845,7 +849,6 @@ class DeviceController(DeviceAdminMixin, QObject):
 
         worker.finished.connect(thread.quit)
         worker.error.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
         thread.finished.connect(self._clear_discovery_refs, Qt.ConnectionType.QueuedConnection)
 
         self.discovery_thread = thread
@@ -1421,7 +1424,6 @@ class DeviceController(DeviceAdminMixin, QObject):
         worker.error.connect(self._on_status_error, Qt.ConnectionType.QueuedConnection)
         worker.unvisited.connect(self._on_status_unvisited, Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
-        thread.finished.connect(worker.deleteLater)
         if account:
             thread.finished.connect(self._clear_account_status_refs, Qt.ConnectionType.QueuedConnection)
             self.account_status_thread = thread
@@ -1742,7 +1744,6 @@ class DeviceController(DeviceAdminMixin, QObject):
 
         worker.finished.connect(thread.quit)
         worker.error.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
         thread.finished.connect(self._clear_ble_scan_refs, Qt.ConnectionType.QueuedConnection)
 
         self._ble_scan_thread = thread

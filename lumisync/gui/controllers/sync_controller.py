@@ -16,6 +16,7 @@ from ...device import Device, DeviceLike, as_device
 from ...sync import audio, monitor
 from ...sync.session import SyncSession
 from ..app_settings import app_settings
+from .background import delete_joined_worker
 
 
 # Capture the real class before tests or integrations monkeypatch QSettings.
@@ -609,7 +610,6 @@ class SyncController(QObject):
             self.sync_worker.auto_state_changed.connect(
                 self.music_auto_state_changed.emit
             )
-        self.sync_thread.finished.connect(self.sync_worker.deleteLater)
         self.sync_thread.finished.connect(self._on_sync_thread_finished, Qt.ConnectionType.QueuedConnection)
 
         self.sync_thread.start()
@@ -673,8 +673,10 @@ class SyncController(QObject):
         if thread is not self.sync_thread:
             return
         had_active_mode = self.current_sync_mode is not None
+        worker = self.sync_worker
         self.sync_thread = None
         self.sync_worker = None
+        delete_joined_worker(worker)
         try:
             thread.deleteLater()
         except RuntimeError:

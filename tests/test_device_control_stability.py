@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtCore import QEventLoop, QThread, QTimer, Qt
 from PySide6.QtWidgets import QApplication
 
 from lumisync.gui.controllers.device_controller import DeviceController
@@ -48,6 +49,35 @@ class DeviceControlStabilityTests(unittest.TestCase):
         self.assertIsNone(controller.status_thread)
         thread.deleteLater.assert_called_once_with()
         self.assertEqual(thread.wait.call_args.args, (0,))
+
+    def test_finished_status_worker_is_destroyed_on_the_gui_thread(self):
+        # ~QObject on the worker thread took the GIL for PySide while holding
+        # Qt's pooled signal/slot mutex, and deadlocked with the GUI thread's
+        # QObject.sender() in _flush_discovery (intermittent Linux CI hang).
+        controller = self.controller()
+        release, destroyed_on = threading.Event(), []
+
+        def query(*_args, **_kwargs):
+            release.wait(5)
+            return {"power_on": True, "brightness": 50}
+
+        with patch("lumisync.gui.controllers.device_controller.connection.query_status", side_effect=query), \
+                patch("lumisync.gui.controllers.device_controller.connection.create_lan_socket"):
+            controller.refresh_device_state_at(0)
+            worker = controller.status_worker
+            self.assertIsNotNone(worker)
+            worker.destroyed.connect(lambda *_: destroyed_on.append(QThread.currentThread() is self.app.thread()),
+                                     Qt.ConnectionType.DirectConnection)
+            release.set()
+            for _ in range(300):
+                if controller.status_thread is None and destroyed_on:
+                    break
+                loop = QEventLoop()
+                QTimer.singleShot(10, loop.quit)
+                loop.exec()
+        self.assertIsNone(controller.status_thread)
+        self.assertEqual(destroyed_on, [True], "worker must be destroyed on the GUI thread")
+        controller.shutdown()
 
     def test_discovery_and_bluetooth_workers_also_wait_for_native_cleanup(self):
         controller = self.controller()

@@ -18,6 +18,7 @@ from ...updates import (
     download_verified_update,
     install_appimage_update,
 )
+from .background import delete_joined_worker
 
 # Downloaded installers live in their own temp folder; old ones are removed on
 # the next start so repeated updates do not pile up ~80 MB files in %TEMP%.
@@ -154,6 +155,7 @@ class UpdateController(QObject):
         if not thread.wait(0):
             QTimer.singleShot(1, self._clear_refs)
             return
+        delete_joined_worker(self.check_worker)
         self.check_worker = None
         self.check_thread = None
         thread.deleteLater()
@@ -179,7 +181,6 @@ class UpdateController(QObject):
         thread.started.connect(worker.run)
         worker.finished.connect(self._on_finished)
         worker.finished.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
         thread.finished.connect(self._clear_refs, Qt.ConnectionType.QueuedConnection)
 
         self.check_thread = thread
@@ -227,6 +228,7 @@ class UpdateController(QObject):
         if not thread.wait(0):
             QTimer.singleShot(1, self._clear_download_refs)
             return
+        delete_joined_worker(self.download_worker)
         self.download_worker = None
         self.download_thread = None
         thread.deleteLater()
@@ -260,7 +262,6 @@ class UpdateController(QObject):
         worker.failed.connect(self._on_download_failed)
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
         thread.finished.connect(
             self._clear_download_refs, Qt.ConnectionType.QueuedConnection
         )
