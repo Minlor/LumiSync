@@ -410,7 +410,8 @@ def descriptor_for(model_name: str) -> Dict[str, Any]:
     Note on transport: The physical communication is ACPI/WMI via the ASUS
     embedded controller. We report transport="usb" here because LumiSync's
     transport adapter registry and validation currently require "usb" for local
-    hardware until a dedicated ACPI transport is introduced.
+    hardware until a dedicated ACPI transport is introduced. ``bus`` names the
+    real bus so the UI calls the keyboard built-in rather than USB.
     """
     clean_name = model_name if model_name else DEVICE_MODEL
     return {
@@ -418,6 +419,7 @@ def descriptor_for(model_name: str) -> Dict[str, Any]:
         "name": f"{clean_name} Lighting",
         "model": clean_name,
         "transport": "usb",
+        "bus": "acpi",
         "type": DEVICE_TYPE,
         "device_kind": DEVICE_KIND,
         "vendor": "asus",

@@ -29,10 +29,10 @@ from PySide6.QtWidgets import (
 
 from ... import connection
 from ...device import is_local_hardware
-from ...drivers.registry import capabilities_for_device, is_cloud
+from ...drivers.registry import capabilities_for_device
 from ...groups import device_key
 from ..resources.icons import IconKey
-from ..utils.device_identity import device_identity
+from ..utils.device_identity import connection_name, device_identity
 from .fluent import FluentIcon
 from .product_controls import ProductComboBox, ToggleSwitch
 from .settings_card import SettingsCard, SettingsList
@@ -63,26 +63,13 @@ def group_member_ids(group: Dict[str, Any], valid_ids: Iterable[str]) -> List[st
     return [str(member) for member in group.get("devices", []) if str(member) in valid]
 
 
-def _connection_name(device: Dict[str, Any]) -> str:
-    transport = str(device.get("transport") or "lan").lower()
-    if transport == "ble":
-        return "Bluetooth"
-    if transport == "tuya":
-        return "Local Wi-Fi"
-    if transport == "usb":
-        return "USB"
-    if is_cloud(device):
-        return "Account"
-    return "Local network"
-
-
 def light_summary(device: Dict[str, Any]) -> str:
     """``LED strip · Local network · 10 zones`` (or the panel size)."""
     try:
         type_name, _icon = device_identity(device)
     except Exception:
         type_name = "Light"
-    parts = [type_name, _connection_name(device)]
+    parts = [type_name, connection_name(device)]
     transport = str(device.get("transport") or "lan").lower()
     try:
         cap = capabilities_for_device(device)

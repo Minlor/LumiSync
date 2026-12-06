@@ -2,6 +2,14 @@
 
 All notable changes to LumiSync are recorded here.
 
+## Unreleased
+
+### Fixes
+
+- The ASUS laptop keyboard is shown as built-in instead of USB, on the PC
+  page, in the Monitor and Music sync lists and when removing it. It is
+  driven over the laptop's ACPI interface, not USB.
+
 ## 1.0.1 — 2026-12-07
 
 ### Fixes

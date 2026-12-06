@@ -552,5 +552,62 @@ class AsusLaptopRegistryTests(unittest.TestCase):
         adapter.close()
 
 
+class AsusLaptopPresentationTests(unittest.TestCase):
+    """The keyboard is part of the laptop, so the UI calls it built-in, not USB."""
+
+    def setUp(self) -> None:
+        with patch.object(asus_laptop, "_get_system_info", return_value=(True, FAKE_DESCRIPTOR["model"])), \
+                patch.object(asus_laptop, "_probe_device_id", return_value=asus_laptop.TUF_KB_DEVID):
+            found = asus_laptop.discover()
+        self.assertEqual(len(found), 1)
+        self.discovered = found[0]
+
+    def test_descriptor_keeps_usb_routing_and_names_the_acpi_bus(self) -> None:
+        self.assertEqual(self.discovered["transport"], "usb")
+        self.assertEqual(self.discovered["bus"], "acpi")
+        self.assertEqual(asus_laptop.descriptor_for("")["bus"], "acpi")
+
+    def test_new_and_saved_keyboards_read_as_built_in(self) -> None:
+        from lumisync.device import as_device
+        from lumisync.gui.widgets.device_card import connection_name, device_subline
+        from lumisync.gui.widgets.device_chip import light_summary
+
+        # FAKE_DESCRIPTOR is a keyboard saved by 1.0.x, before ``bus`` existed.
+        for device in (self.discovered, FAKE_DESCRIPTOR, as_device(dict(FAKE_DESCRIPTOR))):
+            with self.subTest(device=dict(device)):
+                self.assertEqual(connection_name(device), "Built-in")
+                self.assertEqual(device_subline(device), "Keyboard lighting · Built-in")
+                self.assertEqual(light_summary(device), "Keyboard lighting · Built-in")
+
+    def test_other_labels_are_unchanged(self) -> None:
+        from lumisync.gui.widgets.device_card import connection_name, device_subline
+        from lumisync.gui.widgets.device_chip import light_summary
+
+        usb = {
+            "Logitech": {"device_id": "hidpp-046d-c08b", "transport": "usb",
+                         "type": "logitech_hidpp", "device_kind": "mouse"},
+            "Gigabyte": {"device_id": "rgbfusion2-048d-5702", "transport": "usb",
+                         "type": "rgb_fusion2", "device_kind": "motherboard"},
+            "Lorgar": {"device_id": "lorgar-320f-5075", "transport": "usb",
+                       "type": "lorgar_keyboard", "device_kind": "keyboard"},
+        }
+        for vendor, device in usb.items():
+            with self.subTest(vendor=vendor):
+                self.assertEqual(connection_name(device), "USB")
+                self.assertIn(" · USB", device_subline(device))
+                self.assertIn(" · USB", light_summary(device))
+
+        others = [
+            ({"transport": "lan", "ip": "192.168.1.20", "sku": "H6199"}, "Local network"),
+            ({"transport": "govee_cloud", "sku": "H6199"}, "Account"),
+            ({"transport": "ble", "ble_address": "AA:BB:CC:DD:EE:FF"}, "Bluetooth"),
+            ({"transport": "tuya", "ip": "192.168.1.30", "device_kind": "smart_plug"}, "Local Wi-Fi"),
+            ({"transport": "tuya_cloud", "device_kind": "smart_plug"}, "Account"),
+        ]
+        for device, expected in others:
+            with self.subTest(device=device):
+                self.assertEqual(connection_name(device), expected)
+
+
 if __name__ == "__main__":
     unittest.main()
