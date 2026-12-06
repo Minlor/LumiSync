@@ -8,6 +8,7 @@ import time
 import weakref
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+import shiboken6
 from PySide6.QtCore import QObject, Signal, Slot, QThread, QTimer, Qt
 
 from ... import connection, devices, groups
@@ -75,6 +76,21 @@ def _control_error_text(exc: BaseException, device: Dict[str, Any]) -> str:
     text = str(exc).strip()
     return text if text and len(text) <= 160 else CONTROL_UNREACHABLE
 
+
+def _delete_joined_worker(worker: Any) -> None:
+    """Destroy a worker whose QThread has joined, here on the GUI thread.
+
+    Workers used to be released with ``thread.finished -> worker.deleteLater``,
+    which ran ~QObject on the worker thread. Qt holds a signal/slot mutex
+    there while PySide takes the GIL for the sending QThread's
+    ``disconnectNotify`` override. Those mutexes come from a small shared
+    pool, so any GUI-thread Qt call that holds the GIL and locks a colliding
+    mutex (``QObject.sender()``, a label's text change) deadlocked with it:
+    the intermittent Linux CI hangs. Deleting from Python keeps the GIL held
+    for the whole destructor, so it never waits for the GIL under a Qt lock.
+    """
+    if isinstance(worker, QObject) and shiboken6.isValid(worker):
+        shiboken6.delete(worker)
 
 class DeviceController(DeviceAdminMixin, QObject):
     """Controller for device management with PySide6 signals."""
@@ -355,8 +371,10 @@ class DeviceController(DeviceAdminMixin, QObject):
         if not thread.wait(0):
             QTimer.singleShot(1, retry)
             return
+        worker = getattr(self, worker_field)
         setattr(self, worker_field, None)
         setattr(self, thread_field, None)
+        _delete_joined_worker(worker)
         thread.deleteLater()
 
     def _status_running(self) -> bool:
@@ -385,6 +403,7 @@ class DeviceController(DeviceAdminMixin, QObject):
             # actually joined without blocking the GUI.
             QTimer.singleShot(1, self._clear_status_refs)
             return
+        _delete_joined_worker(self.status_worker)
         self.status_worker = None
         self.status_thread = None
         if thread is not None:
@@ -419,6 +438,7 @@ class DeviceController(DeviceAdminMixin, QObject):
             # Same native-join guard as _clear_status_refs.
             QTimer.singleShot(1, self._clear_account_status_refs)
             return
+        _delete_joined_worker(self.account_status_worker)
         self.account_status_worker = None
         self.account_status_thread = None
         if thread is not None:
@@ -845,7 +865,6 @@ class DeviceController(DeviceAdminMixin, QObject):
 
         worker.finished.connect(thread.quit)
         worker.error.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
         thread.finished.connect(self._clear_discovery_refs, Qt.ConnectionType.QueuedConnection)
 
         self.discovery_thread = thread
@@ -1421,7 +1440,6 @@ class DeviceController(DeviceAdminMixin, QObject):
         worker.error.connect(self._on_status_error, Qt.ConnectionType.QueuedConnection)
         worker.unvisited.connect(self._on_status_unvisited, Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
-        thread.finished.connect(worker.deleteLater)
         if account:
             thread.finished.connect(self._clear_account_status_refs, Qt.ConnectionType.QueuedConnection)
             self.account_status_thread = thread
@@ -1742,7 +1760,6 @@ class DeviceController(DeviceAdminMixin, QObject):
 
         worker.finished.connect(thread.quit)
         worker.error.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
         thread.finished.connect(self._clear_ble_scan_refs, Qt.ConnectionType.QueuedConnection)
 
         self._ble_scan_thread = thread

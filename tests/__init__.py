@@ -62,9 +62,15 @@ def _run_with_timeout(self, result=None):
     watchdog = threading.Timer(_TEST_TIMEOUT, _expire, args=(self,))
     watchdog.daemon = True
     watchdog.start()
+    # The Timer above is a Python thread: it never runs when the hung thread
+    # holds the GIL (a Qt/PySide lock-order deadlock did exactly that and sat
+    # out the 15-minute CI job). faulthandler's watchdog is a native thread
+    # that needs no GIL; it dumps every thread's stack and exits.
+    faulthandler.dump_traceback_later(_TEST_TIMEOUT + 15, exit=True)
     try:
         return _original_run(self, result)
     finally:
+        faulthandler.cancel_dump_traceback_later()
         watchdog.cancel()
 
 
