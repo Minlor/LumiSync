@@ -2,6 +2,23 @@
 
 All notable changes to LumiSync are recorded here.
 
+## 1.0.1 — 2026-12-07
+
+### Fixes
+
+- Fixed an occasional freeze, seen mostly on Linux, after a device status
+  refresh or when Monitor/Music sync, an update check, an update download or
+  a Draw send finished. A finished background task was cleaned up on its own
+  thread, and that could deadlock with the window. These tasks are now
+  cleaned up on the main thread once they have stopped.
+- A test that hangs now fails within a few minutes and prints every thread's
+  stack, instead of stalling CI.
+
+### Updates
+
+- GitHub Actions: checkout 7, setup-python 7, setup-uv 7.
+- Website: astro 7.4, React 19.3, and @astrojs/react pinned to 7.1.9.
+
 ## 1.0.0 — 2026-12-06
 
 ### PC lighting, Linux and Settings
