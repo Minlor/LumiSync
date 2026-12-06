@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QThread, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
@@ -93,6 +93,40 @@ class SyncControllerStartTests(unittest.TestCase):
         started = [message for message in messages if "sync started" in message]
         self.assertEqual(len(started), 1)
         self.assertRegex(started[0], r"^Monitor sync started with 1 device at \d+% brightness$")
+
+    def test_finished_and_stopped_sync_workers_are_destroyed_on_the_gui_thread(self):
+        # ~QObject on the worker thread took the GIL for PySide while holding
+        # one of Qt's pooled signal/slot mutexes and could deadlock the GUI.
+        class BlockingWorker(FakeWorker):
+            def __init__(self, server, devices, stop_event, settings, controller=None):
+                super().__init__(server, devices, stop_event, settings, controller)
+                self.stop_event = stop_event
+
+            def run(self):
+                self.streaming_started.emit(len(self.devices))
+                self.stop_event.wait(5)
+                self.finished.emit()
+
+        for stop in (False, True):
+            with self.subTest(stopped_by_user=stop):
+                controller, _messages = self.make_controller()
+                destroyed_on = []
+                with (
+                    patch.object(sync_controller.monitor, "capture_supported", return_value=(True, "")),
+                    patch.object(sync_controller, "MonitorSyncWorker", BlockingWorker),
+                ):
+                    controller.start_sync("monitor", [BLE_PANEL])
+                    controller.sync_worker.destroyed.connect(
+                        lambda *_: destroyed_on.append(QThread.currentThread() is self.app.thread()),
+                        Qt.ConnectionType.DirectConnection,
+                    )
+                    if stop:
+                        controller.stop_sync()
+                    else:
+                        controller.stop_event.set()  # the worker ends on its own
+                    self.assertTrue(self.pump(lambda: controller.sync_thread is None and destroyed_on))
+                self.assertIsNone(controller.sync_worker)
+                self.assertEqual(destroyed_on, [True], "sync worker must be destroyed on the GUI thread")
 
     def test_partial_start_names_how_many_devices_opened(self):
         controller, messages = self.make_controller()
