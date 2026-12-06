@@ -1,6 +1,11 @@
 ---
 import ProductPage from "../../app/page";
 import "../../app/globals.css";
+import { resolve } from "node:path";
+import { readAppVersion } from "../app-version.mjs";
+
+// npm runs the build from the website project; the app package is beside it.
+const version = readAppVersion(resolve(process.cwd(), "../lumisync/__init__.py"));
 
 const title = "LumiSync — Screen. Sound. Light. In sync.";
 const description = "Control Govee, Tuya and LSC lights and plugs, plus PC lighting, from one desktop app. Sync lights with your screen or music on Windows and Linux.";
@@ -34,6 +39,6 @@ const socialImage = new URL("/og.png", Astro.site);
     <title>{title}</title>
   </head>
   <body>
-    <ProductPage />
+    <ProductPage version={version} />
   </body>
 </html>

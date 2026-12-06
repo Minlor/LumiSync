@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import test from "node:test";
+import { readAppVersion, releaseLine } from "../src/app-version.mjs";
+
+const version = readAppVersion(new URL("../../lumisync/__init__.py", import.meta.url));
 
 test("builds the LumiSync product page as static HTML", async () => {
   const html = await readFile(new URL("../dist/index.html", import.meta.url), "utf8");
@@ -8,7 +11,7 @@ test("builds the LumiSync product page as static HTML", async () => {
   assert.match(html, /<title>LumiSync — Screen\. Sound\. Light\. In sync\.<\/title>/i);
   assert.match(html, /Lights and plugs\./);
   assert.match(html, /optional vendor accounts for cloud control/);
-  assert.match(html, /Download LumiSync 1\.0\.1/);
+  assert.ok(html.includes(`Download LumiSync ${version}.`), `download heading names ${version}`);
   assert.match(html, /without an Android app package or developer account/);
   assert.match(html, /https:\/\/github\.com\/Minlor\/LumiSync#account-setup/);
   assert.doesNotMatch(html, /docs\/vendor-accounts\.md/);
@@ -20,7 +23,7 @@ test("builds the LumiSync product page as static HTML", async () => {
   assert.match(html, /LumiSync-Setup\.exe/);
   assert.doesNotMatch(html, /LumiSync\.exe/);
   assert.match(html, /LumiSync-x86_64\.AppImage/);
-  assert.match(html, /New in 1\.0: PC lighting/);
+  assert.ok(html.includes(`New in ${releaseLine(version)}: PC lighting`), `release note names ${releaseLine(version)}`);
   assert.match(html, /<meta name="description" content="[^"]*plus PC lighting/);
   assert.match(html, /plus PC lighting \(Gigabyte, Logitech, Lorgar, ASUS laptops\)/);
   assert.match(html, /\/images\/pc-lighting\.png/);

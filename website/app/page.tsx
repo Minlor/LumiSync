@@ -1,5 +1,6 @@
 import * as lucideIcons from "lucide-react";
 import { FaGithub, FaLinux, FaPython, FaWindows } from "react-icons/fa";
+import { releaseLine } from "../src/app-version.mjs";
 
 const lucideSource = (lucideIcons as typeof lucideIcons & { default?: typeof lucideIcons }).default ?? lucideIcons;
 const { ArrowDownToLine, ArrowRight, Monitor, Music2, SlidersHorizontal } = lucideSource;
@@ -35,7 +36,7 @@ const devices = [
   ["PC lighting", "USB / ASUS ACPI", "Gigabyte RGB Fusion 2 boards, Logitech G502 HERO, Lorgar AZAR, ASUS TUF Gaming A15 keyboard"],
 ];
 
-export default function Home() {
+export default function Home({ version }: { version: string }) {
   return (
     <main>
       <nav className="nav" aria-label="Main navigation">
@@ -60,7 +61,7 @@ export default function Home() {
             <a className="button secondary" href={downloads.linux}><FaLinux aria-hidden="true" /> Download for Linux</a>
           </div>
           <p className="heroNote">Free &amp; open source · Windows &amp; Linux. Local sync, with optional vendor accounts for cloud control.</p>
-          <p className="releaseNote"><a href={releaseNotes}>New in 1.0: PC lighting, Windows installer, brighter monitor sync and in-app updates.</a></p>
+          <p className="releaseNote"><a href={releaseNotes}>{`New in ${releaseLine(version)}: PC lighting, Windows installer, brighter monitor sync and in-app updates.`}</a></p>
         </div>
         <div className="heroPreview">
           <Screenshot name="plug-energy" alt="LumiSync device inventory and smart plug readings" caption="Device controls and supported plug readings." />
@@ -162,7 +163,7 @@ export default function Home() {
 
       <section className="download" id="download">
         <img src="/lumisync-app.png" alt="LumiSync app icon" />
-        <h2>Download LumiSync 1.0.1.</h2>
+        <h2>{`Download LumiSync ${version}.`}</h2>
         <p>Discover local devices or connect your vendor account. Prebuilt downloads include the runtime; Python is only needed for pip or source installs.</p>
         <div className="downloadGrid">
           <a className="downloadOption featured" href={downloads.windows}><FaWindows aria-hidden="true" /><span><strong>Windows</strong><small>Installer · x64</small></span><ArrowDownToLine aria-hidden="true" /></a>
