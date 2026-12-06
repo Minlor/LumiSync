@@ -8,7 +8,7 @@ test("builds the LumiSync product page as static HTML", async () => {
   assert.match(html, /<title>LumiSync — Screen\. Sound\. Light\. In sync\.<\/title>/i);
   assert.match(html, /Lights and plugs\./);
   assert.match(html, /optional vendor accounts for cloud control/);
-  assert.match(html, /Download LumiSync 1\.0\.0/);
+  assert.match(html, /Download LumiSync 1\.0\.1/);
   assert.match(html, /without an Android app package or developer account/);
   assert.match(html, /https:\/\/github\.com\/Minlor\/LumiSync#account-setup/);
   assert.doesNotMatch(html, /docs\/vendor-accounts\.md/);

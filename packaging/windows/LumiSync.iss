@@ -5,9 +5,9 @@
 ; download once the release workflow starts publishing it.
 ;
 ; Version can be overridden from the build script:
-;   ISCC.exe /DMyAppVersion=1.0.0 packaging\windows\LumiSync.iss
+;   ISCC.exe /DMyAppVersion=1.0.1 packaging\windows\LumiSync.iss
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.0.1"
 #endif
 #ifndef MyAppVersionNumeric
   #define MyAppVersionNumeric MyAppVersion
