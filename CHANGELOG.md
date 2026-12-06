@@ -2,7 +2,9 @@
 
 All notable changes to LumiSync are recorded here.
 
-## Unreleased
+## 1.0.0 — 2026-12-06
+
+### PC lighting, Linux and Settings
 
 - Account sign-ins no longer fail with "Could not save the connection in the
   system credential store" when a long token exceeds the Windows limit: long
@@ -77,6 +79,13 @@ All notable changes to LumiSync are recorded here.
   lighting comes back. Static and Wave were checked on the keyboard; the other
   effects' options follow the vendor app. Not yet run on Linux (the udev rule
   file covers it).
+- ASUS laptop keyboard lighting (thanks @aaditya079, #55): on the ASUS TUF
+  Gaming A15 (FA506NCR) the built-in keyboard shows up on the PC page with
+  power, brightness and one colour, and it can be a Monitor or Music sync
+  target. It is driven through the ASUS ATKACPI interface on Windows. Sync
+  colours are only shown, never saved; a colour you pick by hand is saved to
+  the laptop, so it is kept after a restart. Other ASUS models are not enabled
+  until someone tests them.
 - The PC page finds supported hardware by itself: it scans this PC shortly
   after start, when the page opens and every few seconds while it is shown, so
   newly plugged lighting appears and unplugged lighting shows as not connected
@@ -111,18 +120,6 @@ All notable changes to LumiSync are recorded here.
 - Sidebar icons are larger, and the Music and light bulb icons are redrawn
   as outlines to match the rest.
 
-### Updates
-
-- In-app updates are now installed only when the release is signed with
-  LumiSync's own key: the release's checksum file carries a signature that the
-  app checks against the key built into it before it downloads the installer.
-  A release without a valid signature is not installed, and the app says so;
-  it can still be downloaded from the releases page. This is LumiSync's own
-  signature, not a Windows code-signing certificate, so Windows SmartScreen
-  may still warn the first time you run a manually downloaded installer.
-
-## 1.0.0 — 2026-11-10
-
 ### Windows installer
 
 - The Windows release is now a per-user `LumiSync-Setup.exe` installer instead
@@ -154,9 +151,16 @@ All notable changes to LumiSync are recorded here.
 
 ### Updates
 
+- In-app updates are now installed only when the release is signed with
+  LumiSync's own key: the release's checksum file carries a signature that the
+  app checks against the key built into it before it downloads the installer.
+  A release without a valid signature is not installed, and the app says so;
+  it can still be downloaded from the releases page. This is LumiSync's own
+  signature, not a Windows code-signing certificate, so Windows SmartScreen
+  may still warn the first time you run a manually downloaded installer.
 - Update checks at startup (and twice a day while running) no longer open a
   dialog: a notification and a dot on Settings point to **Update now** in
-  Settings › About. **Check for updates** still asks directly.
+  Settings › Updates. **Check for updates** still asks directly.
 - With **Download updates automatically** on, the update downloads quietly in
   the background and waits for **Restart & update**.
 - Source and pip installs open the release page instead of running the
@@ -194,7 +198,6 @@ All notable changes to LumiSync are recorded here.
 - Lower CPU use: matrix panels stream one ambient zone, zone averaging is
   batched and shared between devices, and screen capture is released after
   a sync.
-- Wayland sessions explain up front that Monitor Sync needs X11.
 - Added a 100–150% Monitor Sync **Brightness boost** that lifts dim and
   midtone screen content while preserving hue.
 - LED Mapping test colors now use the current Monitor brightness and boost, so
