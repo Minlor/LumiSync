@@ -32,6 +32,7 @@ const devices = [
   ["Govee", "LAN / account / API", "Strips and bulbs"],
   ["iDotMatrix", "Bluetooth LE", "Pixel displays"],
   ["LSC / Tuya", "LAN / account", "Lights, switches and plugs"],
+  ["PC lighting", "USB / ASUS ACPI", "Gigabyte RGB Fusion 2 boards, Logitech G502 HERO, Lorgar AZAR, ASUS TUF Gaming A15 keyboard"],
 ];
 
 export default function Home() {
@@ -53,13 +54,13 @@ export default function Home() {
       <section className="hero" id="top">
         <div className="heroCopy">
           <h1>Lights and plugs.<br />One desktop app.</h1>
-          <p className="heroLead">Control Govee, Tuya and LSC devices from your desktop. Sync local lights with your screen or music, draw on iDotMatrix panels, and check supported plugs&apos; energy use.</p>
+          <p className="heroLead">Control Govee, Tuya and LSC devices, plus PC lighting (Gigabyte, Logitech, Lorgar, ASUS laptops), from your desktop. Sync local lights with your screen or music, draw on iDotMatrix panels, and check supported plugs&apos; energy use.</p>
           <div className="heroActions">
             <a className="button primary" href={downloads.windows}><FaWindows aria-hidden="true" /> Download for Windows <ArrowDownToLine aria-hidden="true" /></a>
             <a className="button secondary" href={downloads.linux}><FaLinux aria-hidden="true" /> Download for Linux</a>
           </div>
           <p className="heroNote">Free &amp; open source · Windows &amp; Linux. Local sync, with optional vendor accounts for cloud control.</p>
-          <p className="releaseNote"><a href={releaseNotes}>New in 1.0.0: Windows installer, brighter monitor sync, and in-app updates.</a></p>
+          <p className="releaseNote"><a href={releaseNotes}>New in 1.0: PC lighting, Windows installer, brighter monitor sync and in-app updates.</a></p>
         </div>
         <div className="heroPreview">
           <Screenshot name="plug-energy" alt="LumiSync device inventory and smart plug readings" caption="Device controls and supported plug readings." />
@@ -105,6 +106,19 @@ export default function Home() {
           </ul>
         </div>
         <Screenshot name="music-sync" alt="LumiSync music sync settings" caption="Choose reactions, palettes and local targets." />
+      </section>
+
+      <section className="productSection" id="pc-lighting">
+        <div className="productCopy">
+          <h2>Lighting inside<br />your PC.</h2>
+          <p>The PC page lists the lighting LumiSync finds in this computer: Gigabyte RGB Fusion 2 motherboards, the Logitech G502 HERO mouse, the Lorgar AZAR keyboard and the ASUS TUF Gaming A15 laptop keyboard. No vendor software is needed.</p>
+          <ul>
+            <li>Found without a network search</li>
+            <li>Power, brightness and colour</li>
+            <li>Monitor and Music Sync targets</li>
+          </ul>
+        </div>
+        <Screenshot name="pc-lighting" alt="PC page with example motherboard, mouse and keyboard lighting cards" caption="Lighting inside or attached to this PC." />
       </section>
 
       <section className="deviceSection" id="devices">

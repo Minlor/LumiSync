@@ -74,9 +74,14 @@ Adjust Zones on a card or Adjust Zone Count in the sync views to pick a number
 below the 20-zone maximum. Strips without the data point follow sync as one
 averaged ambient colour, like LSC bulbs.
 
+Lighting inside or attached to the PC (the motherboard, mouse and keyboards
+above) has its own **PC** page:
+
+<img src="assets/screenshots/lumisync-pc-lighting.png" alt="PC page with example cards for a Gigabyte RGB Fusion 2 motherboard, a Logitech G502 HERO mouse, a Lorgar AZAR keyboard and an ASUS TUF Gaming A15 laptop keyboard" width="100%"/>
+
 ## Screenshots
 
-Screenshots show LumiSync 1.0.0 with **example devices, accounts and readings**.
+Screenshots show LumiSync 1.0.1 with **example devices, accounts and readings**.
 
 ### Devices
 
@@ -106,10 +111,10 @@ visible; monthly energy totals and daily readings load on demand.
 <table>
   <tr>
     <td width="50%">
-      <img src="assets/screenshots/lumisync-monitor-sync.png" alt="LumiSync Monitor Sync screen"/>
+      <img src="assets/screenshots/lumisync-monitor-sync.png" alt="LumiSync Monitor Sync screen with example lights and PC lighting as sync targets"/>
     </td>
     <td width="50%">
-      <img src="assets/screenshots/lumisync-music-sync.png" alt="LumiSync Music Sync screen with Auto Director controls"/>
+      <img src="assets/screenshots/lumisync-music-sync.png" alt="LumiSync Music Sync screen with example sync targets and Auto Director controls"/>
     </td>
   </tr>
   <tr>
