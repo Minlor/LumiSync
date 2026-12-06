@@ -20,7 +20,10 @@ test("builds the LumiSync product page as static HTML", async () => {
   assert.match(html, /LumiSync-Setup\.exe/);
   assert.doesNotMatch(html, /LumiSync\.exe/);
   assert.match(html, /LumiSync-x86_64\.AppImage/);
-  assert.match(html, /New in 1\.0\.0/);
+  assert.match(html, /New in 1\.0: PC lighting/);
+  assert.match(html, /<meta name="description" content="[^"]*plus PC lighting/);
+  assert.match(html, /plus PC lighting \(Gigabyte, Logitech, Lorgar, ASUS laptops\)/);
+  assert.match(html, /\/images\/pc-lighting\.png/);
   assert.match(html, /https:\/\/lumisync\.minlor\.net\/og\.png/);
   assert.doesNotMatch(html, /codex-preview|chatgpt\.site|react-loading-skeleton/i);
 });
@@ -37,6 +40,7 @@ test("ships the existing Cloudflare Pages target and branded assets", async () =
     access(new URL("../dist/images/music-sync.png", import.meta.url)),
     access(new URL("../dist/images/accounts.png", import.meta.url)),
     access(new URL("../dist/images/plug-energy.png", import.meta.url)),
+    access(new URL("../dist/images/pc-lighting.png", import.meta.url)),
   ]);
 
   const [page, config, packageJson] = await Promise.all([
