@@ -33,7 +33,7 @@ from ..app_settings import app_settings
 from ..controllers.background import start_task
 from ..utils import firewall, linux_firewall
 from ..utils.device_grid import DeviceGridLayout
-from ..utils.device_identity import is_pc_hardware
+from ..utils.device_identity import connection_name, is_pc_hardware
 from ..widgets.color_flyout import remember_recent_color
 from ..widgets.device_card import CARD_MIN_WIDTH, DeviceCard
 from ..widgets.device_inspector import DeviceInspector
@@ -1150,7 +1150,8 @@ class DevicesView(QWidget):
             device.get("ble_address")
             or device.get("ip")
             or device.get("mac")
-            or ("USB" if str(device.get("transport") or "").lower() == "usb" else "")            or "unknown address"
+            or (connection_name(device) if str(device.get("transport") or "").lower() == "usb" else "")
+            or "unknown address"
         )
         reply = QMessageBox.question(
             self, "Remove device",

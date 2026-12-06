@@ -22,12 +22,12 @@ from PySide6.QtWidgets import (
 from ... import connection
 from ...accounts.tuya_energy import meter_fields
 from ...drivers.base import DeviceCapabilities
-from ...drivers.registry import capabilities_for_device, is_cloud
+from ...drivers.registry import capabilities_for_device
 from ...utils.colors import kelvin_to_rgb
 from ..resources.icons import IconKey, tinted_icon, tinted_pixmap
 from ..theme import qcolor
 from ..utils.animations import StatusDot
-from ..utils.device_identity import device_identity
+from ..utils.device_identity import connection_name, device_identity
 from .color_flyout import (
     ColorFlyout,
     ColorSwatchButton,
@@ -72,19 +72,6 @@ class DeviceStatus:
     text: str
     tone: str
     tooltip: str = ""
-
-
-def connection_name(device: Dict[str, Any]) -> str:
-    transport = str(device.get("transport") or "lan").lower()
-    if transport == "ble":
-        return "Bluetooth"
-    if transport == "tuya":
-        return "Local Wi-Fi"
-    if transport == "usb":
-        return "USB"
-    if is_cloud(device):
-        return "Account"
-    return "Local network"
 
 
 def device_subline(device: Dict[str, Any], cap: Optional[DeviceCapabilities] = None) -> str:
