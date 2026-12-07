@@ -14,10 +14,24 @@ const downloads = {
 const accountGuide = "https://github.com/Minlor/LumiSync#account-setup";
 const releaseNotes = "https://github.com/Minlor/LumiSync/releases/latest";
 
-function Screenshot({ name, alt, caption }: { name: string; alt: string; caption: string }) {
+// Pixel sizes of the files in public/images, so the browser reserves the space
+// before each screenshot loads.
+const screenshotSizes = {
+  "accounts": [860, 700],
+  "devices": [1297, 792],
+  "monitor-sync": [1297, 792],
+  "music-sync": [1297, 792],
+  "pc-lighting": [1180, 792],
+  "plug-energy": [1297, 920],
+} as const;
+
+type ScreenshotName = keyof typeof screenshotSizes;
+
+function Screenshot({ name, alt, caption, eager = false }: { name: ScreenshotName; alt: string; caption: string; eager?: boolean }) {
+  const [width, height] = screenshotSizes[name];
   return <figure className="screenshot">
     <a href={`/images/${name}.png`} aria-label={`Open full-size screenshot: ${alt}`}>
-      <img src={`/images/${name}.png`} alt={alt} loading="lazy" />
+      <img src={`/images/${name}.png`} alt={alt} width={width} height={height} loading={eager ? undefined : "lazy"} fetchPriority={eager ? "high" : undefined} />
     </a>
     <figcaption>{caption} Example data.</figcaption>
   </figure>;
@@ -64,7 +78,7 @@ export default function Home({ version }: { version: string }) {
           <p className="releaseNote"><a href={releaseNotes}>{`New in ${releaseLine(version)}: PC lighting, Windows installer, brighter monitor sync and in-app updates.`}</a></p>
         </div>
         <div className="heroPreview">
-          <Screenshot name="plug-energy" alt="LumiSync device inventory and smart plug readings" caption="Device controls and supported plug readings." />
+          <Screenshot name="plug-energy" alt="LumiSync device inventory and smart plug readings" caption="Device controls and supported plug readings." eager />
         </div>
       </section>
 
@@ -83,7 +97,7 @@ export default function Home({ version }: { version: string }) {
         </div>
       </section>
 
-      <section className="productSection">
+      <section className="productSection" id="screen-sync">
         <div className="productCopy">
           <h2>Screen colors<br />across your lights.</h2>
           <p>Choose a display, map its regions to your LEDs, then adjust brightness, smoothing, saturation, and frame rate until it feels right.</p>
@@ -96,7 +110,7 @@ export default function Home({ version }: { version: string }) {
         <Screenshot name="monitor-sync" alt="LumiSync monitor sync settings" caption="Map screen regions to compatible local lights." />
       </section>
 
-      <section className="productSection productReverse">
+      <section className="productSection productReverse" id="music-sync">
         <div className="productCopy">
           <h2>Let every beat<br />set the mood.</h2>
           <p>Choose a reaction and a palette yourself, or let Auto Director follow the energy so the lighting stays alive without needing attention.</p>

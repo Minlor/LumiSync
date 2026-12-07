@@ -1,0 +1,13 @@
+{
+  "name": "LumiSync",
+  "short_name": "LumiSync",
+  "description": "Sync Govee, Tuya and PC lighting with your screen and music.",
+  "start_url": "/",
+  "display": "browser",
+  "background_color": "#11121a",
+  "theme_color": "#11121a",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

@@ -7,36 +7,93 @@ import { readAppVersion } from "../app-version.mjs";
 // npm runs the build from the website project; the app package is beside it.
 const version = readAppVersion(resolve(process.cwd(), "../lumisync/__init__.py"));
 
-const title = "LumiSync — Screen. Sound. Light. In sync.";
+const title = "LumiSync – Sync Govee, Tuya and PC lighting with screen and music";
+const tagline = "LumiSync — Screen. Sound. Light. In sync.";
 const description = "Control Govee, Tuya and LSC lights and plugs, plus PC lighting, from one desktop app. Sync lights with your screen or music on Windows and Linux.";
 const canonical = new URL(Astro.url.pathname, Astro.site);
-const socialImage = new URL("/og.png", Astro.site);
+const socialImage = new URL("/og.jpg", Astro.site);
+const socialImageAlt = "LumiSync: Screen. Sound. Light. In sync. The LS mark glowing in cyan, blue and magenta.";
+const repository = "https://github.com/Minlor/LumiSync";
+const releases = `${repository}/releases/latest`;
+const themeColor = "#11121a";
+
+const person = {
+  "@type": "Person",
+  "@id": `${canonical}#minlor`,
+  name: "Minlor",
+  url: "https://github.com/Minlor",
+  sameAs: [repository, "https://github.com/Minlor"],
+};
+
+// One graph so search engines can tie the site, its publisher and the app together.
+const structuredData = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": `${canonical}#website`,
+      name: "LumiSync",
+      url: canonical.href,
+      description,
+      inLanguage: "en",
+      publisher: { "@id": person["@id"] },
+    },
+    person,
+    {
+      "@type": "SoftwareApplication",
+      "@id": `${canonical}#app`,
+      name: "LumiSync",
+      applicationCategory: "UtilitiesApplication",
+      operatingSystem: "Windows, Linux",
+      softwareVersion: version,
+      description,
+      url: canonical.href,
+      sameAs: [repository],
+      downloadUrl: releases,
+      installUrl: releases,
+      image: socialImage.href,
+      license: "https://opensource.org/licenses/MIT",
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      author: { "@id": person["@id"] },
+      publisher: { "@id": person["@id"] },
+    },
+  ],
+};
 ---
 
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
     <meta name="description" content={description} />
-    <meta name="keywords" content="smart lights, Govee, ambient lighting, PC lighting, music sync, screen sync, LumiSync" />
     <meta name="author" content="Minlor" />
+    <meta name="theme-color" content={themeColor} />
+    <meta name="color-scheme" content="dark" />
     <link rel="canonical" href={canonical} />
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="apple-touch-icon" href="/lumisync-app.png" />
+    <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en_US" />
     <meta property="og:site_name" content="LumiSync" />
-    <meta property="og:title" content={title} />
+    <meta property="og:title" content={tagline} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
     <meta property="og:image" content={socialImage} />
+    <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={socialImageAlt} />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content={title} />
+    <meta name="twitter:title" content={tagline} />
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={socialImage} />
-    <title>{title}</title>
+    <meta name="twitter:image:alt" content={socialImageAlt} />
+    <script type="application/ld+json" set:html={JSON.stringify(structuredData)} />
   </head>
   <body>
     <ProductPage version={version} />
