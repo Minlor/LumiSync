@@ -495,11 +495,19 @@ class LedMappingWidget(QWidget):
         saved_mapping = led_mapping.parse_normalized_mapping(
             self.settings.value(led_mapping.NORMALIZED_MAPPING_KEY, None)
         )
-        regenerated = False
-        if saved_mapping and len(saved_mapping) == segment_count and not aspect_changed:
-            mapping = saved_mapping
+        if saved_mapping:
+            # The widget starts at 10 zones and 16:9, so the first real
+            # context after launch almost never matches. Fit the saved
+            # mapping the same way live sync does (load_mapping_from_settings)
+            # instead of replacing it, and do not save here: only explicit
+            # edits (drag, reverse, shift, capture depth) write the mapping.
+            mapping = led_mapping.fit_normalized_mapping_to_count(
+                saved_mapping,
+                segment_count,
+                aspect_ratio,
+                self._capture_depth,
+            )
         else:
-            regenerated = True
             mapping = led_mapping.generate_screen_mapping(
                 segment_count,
                 aspect_ratio,
@@ -507,8 +515,6 @@ class LedMappingWidget(QWidget):
             )
         self.screen_preview.set_mapping(mapping)
         self.selection_label.setText(f"Mapping {segment_count} zones")
-        if regenerated:
-            self._save_mapping()
 
         if self._test_mode_active:
             self._update_test_display()
@@ -719,10 +725,17 @@ class LedMappingWidget(QWidget):
             processing.apply_brightness_boost(colors, boost), factor
         )
 
+    def _led_test_colors(self) -> List[Tuple[int, int, int]]:
+        """One fixed colour per LED, whatever screen region it reads.
+
+        A swap moves an LED's tile, so its colour has to move with it: the
+        preview then shows the drag, and each physical LED keeps the same
+        colour for the whole calibration.
+        """
+        return [zone_test_color(index) for index in range(len(self.get_mapping()))]
+
     def _zone_colors(self) -> Dict[int, Tuple[int, int, int]]:
-        colors = self._apply_preview_settings(
-            [rect_test_color(rect) for rect in self.get_mapping()]
-        )
+        colors = self._apply_preview_settings(self._led_test_colors())
         return {
             index: color for index, color in enumerate(colors)
         }
@@ -730,11 +743,11 @@ class LedMappingWidget(QWidget):
     def _refresh_test_colors(self) -> None:
         if not self._test_mode_active:
             return
-        led_colors = [rect_test_color(rect) for rect in self.get_mapping()]
+        led_colors = self._led_test_colors()
         self._send_colors_to_strip(led_colors, skip_razer_enable=True)
 
     def _update_test_display(self) -> None:
-        led_colors = [rect_test_color(rect) for rect in self.get_mapping()]
+        led_colors = self._led_test_colors()
         self.screen_preview.set_zone_colors(self._zone_colors())
         self._send_colors_to_strip(led_colors, skip_razer_enable=False)
 

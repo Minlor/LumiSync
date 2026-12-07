@@ -199,7 +199,54 @@ class SegmentCountTests(unittest.TestCase):
         widget._reverse_order()
         self.assertEqual(widget.get_mapping(), list(reversed(original[-1:] + original[:-1])))
 
-    def test_test_colors_follow_mapped_screen_rectangles(self):
+    def test_saved_mapping_survives_the_first_real_context_after_startup(self):
+        custom = list(reversed(led_mapping.generate_screen_mapping(12, 3440 / 1440)))
+        saved = {led_mapping.NORMALIZED_MAPPING_KEY: json.dumps(custom)}
+
+        class FakeSettings:
+            def value(self, key, default=None):
+                return saved.get(key, default)
+
+            def setValue(self, key, value):
+                saved[key] = value
+
+        widget = LedMappingWidget(FakeSettings())
+        # The widget starts at 10 zones and 16:9; the real device and
+        # monitor arrive afterwards and used to replace the saved mapping.
+        widget.set_mapping_context(12, 3440 / 1440)
+
+        self.assertEqual(widget.get_mapping(), custom)
+        self.assertEqual(
+            led_mapping.parse_normalized_mapping(saved[led_mapping.NORMALIZED_MAPPING_KEY]),
+            custom,
+        )
+
+    def test_context_with_another_zone_count_does_not_overwrite_saved_mapping(self):
+        custom = list(reversed(led_mapping.generate_screen_mapping(12)))
+        saved = {led_mapping.NORMALIZED_MAPPING_KEY: json.dumps(custom)}
+
+        class FakeSettings:
+            def value(self, key, default=None):
+                return saved.get(key, default)
+
+            def setValue(self, key, value):
+                saved[key] = value
+
+        widget = LedMappingWidget(FakeSettings())
+        widget.set_mapping_context(8, 16 / 9)
+
+        # Shown the way live sync resolves it, but the saved 12-zone
+        # mapping is left alone until the user edits it.
+        self.assertEqual(
+            widget.get_mapping(),
+            led_mapping.fit_normalized_mapping_to_count(custom, 8),
+        )
+        self.assertEqual(
+            led_mapping.parse_normalized_mapping(saved[led_mapping.NORMALIZED_MAPPING_KEY]),
+            custom,
+        )
+
+    def test_test_colors_follow_the_led_when_zones_move(self):
         class FakeSettings:
             def value(self, _key, default=None):
                 return default
@@ -218,12 +265,21 @@ class SegmentCountTests(unittest.TestCase):
         widget._test_mode_active = True
 
         widget._update_test_display()
-        before = sent_colors[-1]
-        widget._reverse_order()
-        after = sent_colors[-1]
+        before_mapping = widget.get_mapping()
+        before_strip = sent_colors[-1]
+        before_preview = dict(widget.screen_preview._zone_colors)
+        widget._on_zone_swap(0, 2)
+        after_strip = sent_colors[-1]
+        after_preview = dict(widget.screen_preview._zone_colors)
 
-        self.assertNotEqual(before, after)
-        self.assertEqual(after, list(reversed(before)))
+        # The swap changes which region each LED reads...
+        self.assertEqual(widget.get_mapping()[0], before_mapping[2])
+        self.assertEqual(widget.get_mapping()[2], before_mapping[0])
+        # ...but each LED keeps its colour on the strip and in the preview,
+        # so the coloured tile visibly moves to its new region.
+        self.assertEqual(after_strip, before_strip)
+        self.assertEqual(after_preview, before_preview)
+        self.assertNotEqual(before_strip[0], before_strip[2])
 
     def test_mapping_test_preview_uses_live_brightness_and_boost(self):
         class FakeSettings:
