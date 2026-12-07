@@ -57,7 +57,7 @@ h2 { font-size: clamp(36px, 4.8vw, 58px); font-weight: 740; letter-spacing: -.05
 .featureCard p { margin-bottom: 0; }
 .productCopy h2 { margin-bottom: 24px; }
 .screenshot { margin: 0; min-width: 0; }
-.screenshot img { border: 1px solid var(--line); border-radius: 10px; width: 100%; }
+.screenshot img { border: 1px solid var(--line); border-radius: 10px; height: auto; width: 100%; }
 .screenshot a { display: block; }
 .screenshot figcaption { color: var(--soft); font-size: 14px; line-height: 1.5; margin-top: 12px; }
 .textLink { align-items: center; color: var(--blue-light); display: inline-flex; gap: 8px; min-height: 44px; text-decoration: underline; text-underline-offset: 4px; }
