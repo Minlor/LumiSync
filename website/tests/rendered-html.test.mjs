@@ -130,7 +130,7 @@ test("publishes WebSite, publisher and SoftwareApplication structured data", asy
   assert.deepEqual(Object.keys(byType).sort(), ["Person", "SoftwareApplication", "WebSite"]);
   assert.equal(byType.WebSite.url, "https://lumisync.minlor.net/");
   assert.equal(byType.WebSite.publisher["@id"], byType.Person["@id"]);
-  assert.ok(byType.Person.sameAs.includes("https://github.com/Minlor/LumiSync"));
+  assert.ok(!byType.Person.sameAs.includes("https://github.com/Minlor/LumiSync"));
   assert.ok(byType.Person.sameAs.includes("https://github.com/Minlor"));
 
   const app = byType.SoftwareApplication;
