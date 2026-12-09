@@ -9,6 +9,13 @@ All notable changes to LumiSync are recorded here.
 - The ASUS laptop keyboard is shown as built-in instead of USB, on the PC
   page, in the Monitor and Music sync lists and when removing it. It is
   driven over the laptop's ACPI interface, not USB.
+- A custom LED layout is no longer replaced by the default when LumiSync
+  starts (thanks @tchrisbaker, #73). If the light's zone count changed, the
+  saved layout is fitted to it the same way Monitor sync does, and it is
+  only saved again when you edit it.
+- In the LED layout's Test colors, each LED keeps its own colour on the
+  strip and in the preview, so a dragged tile visibly moves to its new spot
+  (thanks @tchrisbaker, #73).
 
 ## 1.0.1 — 2026-12-07
 
