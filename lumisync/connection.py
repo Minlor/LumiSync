@@ -1032,6 +1032,85 @@ def send_segment_frame_gradient(
     )
 
 
+# ---------------------------------------------------------------------------
+# Per-bulb colours through ptReal (experimental)
+#
+# Some lights ignore the razer stream but take raw controller packets wrapped
+# in a ``ptReal`` LAN message: the community reverse-engineering of Govee's LAN
+# API sends scene packets that way. Govee Desktop's type-1 colour record
+# (from LumiSync's Govee Desktop research) colours every zone in a 32-bit mask:
+#
+#   33 05 15 01 R G B 00 00 00 00 00 m0 m1 m2 m3 00 00 00 XOR
+#
+# m0..m3 is the mask, little-endian (bit i = zone i). XOR covers the first 19
+# bytes. Whether a light accepts these records over LAN UDP is unverified;
+# issue #49 (H7020) is the first test.
+# ---------------------------------------------------------------------------
+
+PTREAL_MAX_ZONES = 32  # the record's zone mask is 32 bits wide
+
+
+def build_ptreal_segment_packets(
+    colors: List[Tuple[int, int, int]],
+) -> List[bytes]:
+    """Build one 20-byte colour record per distinct colour in a frame.
+
+    Zones sharing a colour share a record, so a mostly flat frame stays a few
+    packets. Records are ordered by the first zone of each colour. Zones past
+    :data:`PTREAL_MAX_ZONES` do not fit the mask and are left out.
+    """
+    masks: Dict[Tuple[int, int, int], int] = {}  # keeps first-zone order
+    for index, (r, g, b) in enumerate(colors[:PTREAL_MAX_ZONES]):
+        color = (
+            max(0, min(255, int(r))),
+            max(0, min(255, int(g))),
+            max(0, min(255, int(b))),
+        )
+        masks[color] = masks.get(color, 0) | (1 << index)
+
+    packets: List[bytes] = []
+    for (r, g, b), mask in masks.items():
+        record = bytearray([0x33, 0x05, 0x15, 0x01, r, g, b, 0, 0, 0, 0, 0])
+        record.extend(mask.to_bytes(4, "little"))
+        record.extend(b"\x00\x00\x00")
+        record.append(_xor_checksum(record))
+        packets.append(bytes(record))
+    return packets
+
+
+def send_ptreal(
+    server: LanSocket,
+    device: DeviceLike,
+    packets: List[bytes],
+) -> None:
+    """Send raw controller packets in one ``ptReal`` LAN message."""
+    if not packets:
+        return
+    send(
+        server,
+        device,
+        {
+            "msg": {
+                "cmd": "ptReal",
+                "data": {
+                    "command": [
+                        base64.b64encode(packet).decode("ascii") for packet in packets
+                    ]
+                },
+            }
+        },
+    )
+
+
+def send_ptreal_segments(
+    server: LanSocket,
+    device: DeviceLike,
+    colors: List[Tuple[int, int, int]],
+) -> None:
+    """Send one frame of per-zone colours as ptReal colour records."""
+    send_ptreal(server, device, build_ptreal_segment_packets(colors))
+
+
 def parse_status_payload(payload: Any) -> Optional[Dict[str, Any]]:
     """Parse a Govee LAN status response payload into UI-friendly state."""
     try:

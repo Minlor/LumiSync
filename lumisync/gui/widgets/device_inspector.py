@@ -20,7 +20,15 @@ from PySide6.QtWidgets import (
 
 from ... import connection
 from ...accounts.tuya_energy import meter_fields
-from ...drivers.registry import capabilities_for_device, is_cloud, lighting_options
+from ...drivers.govee_lan import (
+    SELECTABLE_STREAM_MODES,
+    STREAM_MODE_NAMES,
+    STREAM_MODE_PTREAL,
+    STREAM_MODE_SINGLE,
+    default_stream_mode,
+    govee_stream_mode,
+)
+from ...drivers.registry import capabilities_for_device, is_cloud, is_govee_lan, lighting_options
 from ..resources.icons import IconKey, tinted_icon, tinted_pixmap
 from ..theme import TOKENS, qcolor
 from ..utils.animations import StatusDot
@@ -47,6 +55,22 @@ from .device_card import (
 from .device_energy import DeviceEnergy
 from .elided_label import ElidedLabel
 from .product_controls import ProductSlider, ProductComboBox, ToggleSwitch
+
+
+STREAM_MODE_TIP = (
+    "If screen or music sync does nothing on this light, choose one colour, "
+    "or try per bulb for a colour on each bulb."
+)
+
+
+def stream_mode_label(mode: str, default: str) -> str:
+    """``Sync: per zone``, marked experimental and default where it applies."""
+    label = "Sync: " + STREAM_MODE_NAMES.get(mode, mode.replace("_", " "))
+    if mode == STREAM_MODE_PTREAL:
+        label += " · experimental"
+    if mode == default:
+        label += " · default"
+    return label
 
 
 def _section(object_name: str = "InspectorSection") -> QFrame:
@@ -79,6 +103,7 @@ class DeviceInspector(QFrame):
     zone_count_reset_requested = Signal(int)
     remove_requested = Signal(int)
     connection_changed = Signal(int, str)
+    stream_mode_changed = Signal(int, str)
     panel_tools_requested = Signal(int)
     refresh_requested = Signal(int)
     # USB lighting options (each driver declares which it has).
@@ -338,6 +363,13 @@ class DeviceInspector(QFrame):
         self.connection_combo.setAccessibleName("Device connection method")
         self.connection_combo.currentIndexChanged.connect(self._connection_selected)
         detail_layout.addWidget(self.connection_combo)
+        # How sync reaches a Govee LAN light: some ignore the razer stream
+        # (the H7020, issue #49).
+        self.stream_mode_combo = ProductComboBox()
+        self.stream_mode_combo.setAccessibleName("Sync stream")
+        self.stream_mode_combo.setToolTip(STREAM_MODE_TIP)
+        self.stream_mode_combo.currentIndexChanged.connect(self._stream_mode_selected)
+        detail_layout.addWidget(self.stream_mode_combo)
         self.panel_tools_button = QPushButton("Panel tools")
         self.panel_tools_button.clicked.connect(lambda: self.panel_tools_requested.emit(self._index))
         detail_layout.addWidget(self.panel_tools_button)
@@ -839,6 +871,8 @@ class DeviceInspector(QFrame):
                 self.zones_value.setText(
                     "Single ambient light" if transport == "tuya" else "Whole light · manual controls"
                 )
+        elif is_govee_lan(device) and govee_stream_mode(device) == STREAM_MODE_SINGLE:
+            self.zones_value.setText("Whole light · one colour")
         else:
             count = connection.get_segment_count(device)
             source = "custom" if device.get("segment_count_override") else "default"
@@ -894,6 +928,7 @@ class DeviceInspector(QFrame):
             self.connection_combo.setCurrentIndex(selected)
         self.connection_combo.blockSignals(blocked)
         self.connection_combo.setVisible(self.connection_combo.count() > 1)
+        self._show_stream_modes(device, cap.supports_color)
         # A reused inspector must not display the previous device's values.
         self.brightness_value.setText(UNKNOWN_VALUE)
         self.temperature_value.setText(UNKNOWN_VALUE)
@@ -917,6 +952,29 @@ class DeviceInspector(QFrame):
         transport = self.connection_combo.currentData()
         if self._index >= 0 and transport:
             self.connection_changed.emit(self._index, transport)
+
+    def _show_stream_modes(self, device: Dict[str, Any], supports_color: bool) -> None:
+        """Offer the sync streams of a Govee colour light on the local network."""
+        blocked = self.stream_mode_combo.blockSignals(True)
+        self.stream_mode_combo.clear()
+        shown = supports_color and is_govee_lan(device)
+        if shown:
+            default = default_stream_mode(device)
+            current = govee_stream_mode(device)
+            for mode in SELECTABLE_STREAM_MODES:
+                self.stream_mode_combo.addItem(stream_mode_label(mode, default), mode)
+            if self.stream_mode_combo.findData(current) < 0:
+                # An older experimental stream (multi_pack, gradient) set by
+                # hand: show what is in use rather than a choice it is not.
+                self.stream_mode_combo.addItem(stream_mode_label(current, default), current)
+            self.stream_mode_combo.setCurrentIndex(self.stream_mode_combo.findData(current))
+        self.stream_mode_combo.blockSignals(blocked)
+        self.stream_mode_combo.setVisible(shown)
+
+    def _stream_mode_selected(self, _index: int) -> None:
+        mode = self.stream_mode_combo.currentData()
+        if self._index >= 0 and mode:
+            self.stream_mode_changed.emit(self._index, str(mode))
 
     def set_state(self, state: Dict[str, Any]) -> None:
         if not state:

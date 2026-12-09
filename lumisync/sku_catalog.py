@@ -28,6 +28,13 @@ import re
 from dataclasses import dataclass
 from typing import Dict, Optional
 
+# How screen and music sync frames reach a Govee light over LAN. A device's own
+# ``segment_mode`` field overrides the SKU default; see
+# ``drivers.govee_lan.govee_stream_mode``.
+STREAM_MODE_STANDARD = "standard"  # razer B0 per-zone stream
+STREAM_MODE_SINGLE = "single"  # the whole light as one colour (colorwc)
+STREAM_MODE_PTREAL = "ptreal"  # per-bulb segment records in a ptReal message
+
 
 @dataclass(frozen=True)
 class SkuCapabilities:
@@ -41,6 +48,9 @@ class SkuCapabilities:
     supports_music: bool = True
     color_temp_min: int = 0
     color_temp_max: int = 0
+    # The LAN sync stream a light of this model gets unless the user picks
+    # another one for that light.
+    default_stream_mode: str = STREAM_MODE_STANDARD
 
 
 def _cap(sku, name, segments, ct_min=2000, ct_max=9000, **kw) -> SkuCapabilities:
@@ -74,11 +84,19 @@ BUILTIN: Dict[str, SkuCapabilities] = {
     # Keep the user override authoritative while this LAN path is experimental.
     "H6672": _cap("H6672", "RGBWIC TV Backlight 2", 14),
     # H7020 is the S14 bulb string light; its manual lists 15 bulbs, so 15 is
-    # the physical zone count. Govee Desktop support and LAN razer-stream
-    # acceptance are unverified (issue #49: music sync silently does nothing
-    # at the generic 10-zone default), so a per-device override stays
-    # authoritative and this entry only fixes the stream frame size.
-    "H7020": _cap("H7020", "S14 LED Bulb String Lights", 15, ct_min=0, ct_max=0),
+    # the physical zone count. Issue #49 confirmed on 2026-12-09 that it
+    # ignores the razer stream (LED layout Test colors does nothing) while the
+    # plain colorwc command works, so sync defaults to one colour for the
+    # whole light. Per-bulb colours over ptReal are experimental and can be
+    # chosen per device.
+    "H7020": _cap(
+        "H7020",
+        "S14 LED Bulb String Lights",
+        15,
+        ct_min=0,
+        ct_max=0,
+        default_stream_mode=STREAM_MODE_SINGLE,
+    ),
     # H6080 family — Govee Desktop 2.40.60 references GetCtroSendJsonOfH6080,
     # BuildH6080LightSwitchCommand, IsSeedColor in Govee.Application.DeviceService.
     # Segment count and razer support are unverified via LAN; defaults are
@@ -606,6 +624,10 @@ def parse_govee_cache(text: str) -> Dict[str, SkuCapabilities]:
             segments = int(entry.get("segmentNums", 0) or 0)
         except (TypeError, ValueError):
             segments = 0
+        # Govee Desktop knows nothing about LumiSync's LAN streams. Keep the
+        # bundled default (learned from real lights), so importing a cache
+        # cannot put an H7020 back on a stream it ignores.
+        bundled = BUILTIN.get(sku)
         result[sku] = SkuCapabilities(
             sku=sku,
             name=str(entry.get("name", "")),
@@ -615,6 +637,9 @@ def parse_govee_cache(text: str) -> Dict[str, SkuCapabilities]:
             supports_music=bool(entry.get("supportMusicalFeast", 1)),
             color_temp_min=int(entry.get("colorTemperatureStart", 0) or 0),
             color_temp_max=int(entry.get("colorTemperatureEnd", 0) or 0),
+            default_stream_mode=(
+                bundled.default_stream_mode if bundled else STREAM_MODE_STANDARD
+            ),
         )
     return result
 

@@ -692,6 +692,7 @@ class DevicesView(QWidget):
             self._firewall.changed.connect(lambda *_: self._update_info_bars())
             self._firewall.allow_finished.connect(lambda *_: self._update_info_bars())
         self.inspector.connection_changed.connect(self.controller.set_connection_at)
+        self.inspector.stream_mode_changed.connect(self._on_stream_mode_changed)
         self.inspector.panel_tools_requested.connect(self._open_panel_tools)
 
     def _open_panel_tools(self, index: int) -> None:
@@ -958,6 +959,7 @@ class DevicesView(QWidget):
     # The USB lighting layout changes the card's zone count, so it rebuilds too.
     _CARD_SIGNATURE_FIELDS = (
         "name", "model", "sku", "transport", "device_id", "mac", "rgb_fusion_layout", "lighting_layout",
+        "segment_mode",
     )
 
     def _card_signature(self, device: dict) -> tuple:
@@ -1188,6 +1190,10 @@ class DevicesView(QWidget):
     def _on_lighting_layout_changed(self, index: int, layout: str) -> None:
         if not self.controller.set_lighting_layout_at(index, layout) and index == self._inspected_index:
             self._populate_inspector()  # Refused (busy) or not saved: show the saved layout again.
+
+    def _on_stream_mode_changed(self, index: int, mode: str) -> None:
+        if not self.controller.set_stream_mode_at(index, mode) and index == self._inspected_index:
+            self._populate_inspector()  # Refused (busy) or not saved: show the saved stream again.
 
     def _on_lighting_option(self, setter, index: int, value) -> None:
         """An effect option from the inspector (effect, speed, direction, multicolour, second colour)."""

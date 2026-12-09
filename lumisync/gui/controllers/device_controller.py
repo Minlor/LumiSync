@@ -14,7 +14,8 @@ from ... import connection, devices, groups
 from ...device import Device, DeviceLike, as_device
 from ...utils.logging import get_logger
 from ...drivers import pool, tuya_presence
-from ...drivers.registry import create_adapter, is_cloud, capabilities_for_device, lighting_options
+from ...drivers.govee_lan import SELECTABLE_STREAM_MODES, STREAM_MODE_NAMES, default_stream_mode
+from ...drivers.registry import create_adapter, is_cloud, is_govee_lan, capabilities_for_device, lighting_options
 from ..utils.device_identity import is_pc_hardware
 from .background import delete_joined_worker, start_task
 from .command_queue import CoalescingCommandQueue
@@ -1967,6 +1968,62 @@ class DeviceController(DeviceAdminMixin, QObject):
         except Exception:
             logger.warning("Zone count change failed", exc_info=True)
             self._notify("Could not change the zone count.", NOTICE_ERROR)
+            return False
+
+    def set_stream_mode_at(self, index: int, mode: str) -> bool:
+        """Choose how screen and music sync reach a Govee light on the LAN.
+
+        ``standard`` is the razer per-zone stream, ``single`` the whole light
+        as one colour through the normal colour command, ``ptreal`` per-bulb
+        colours (experimental). Some lights ignore the razer stream (the
+        H7020, issue #49). The SKU's default is stored as an absent
+        ``segment_mode`` field, like the zone count override. Govee LAN
+        adapters are not pooled and read the mode from the descriptor, so the
+        next command or sync uses the new stream.
+        """
+        device = self._device_at(index)
+        if not device:
+            return False
+        if not is_govee_lan(device):
+            self._notify("Only Govee lights on the local network have a sync stream choice.", NOTICE_ERROR)
+            return False
+        mode = str(mode or "").strip().lower()
+        if mode not in SELECTABLE_STREAM_MODES:
+            self._notify(f"Unknown sync stream: {mode}", NOTICE_ERROR)
+            return False
+        if self.is_device_busy(device):
+            self._notify("Finish the current output before changing this device's sync stream.", NOTICE_ERROR)
+            return False
+
+        try:
+            device = dict(device)
+            if mode == default_stream_mode(device):
+                device.pop("segment_mode", None)
+            else:
+                device["segment_mode"] = mode
+
+            updated = list(self.devices)
+            updated[index] = device
+            if not self._write_settings(
+                {"devices": updated, "selectedDevice": self.selected_device_index},
+                failure="Could not save the sync stream.",
+            ):
+                return False
+            self.devices = updated
+
+            self.device_updated.emit(index, dict(device))
+            self.devices_discovered.emit(self.devices)
+            selected = self.get_selected_device()
+            if selected and index == self.selected_device_index:
+                self.device_selected.emit(selected)
+            self._notify(
+                f"{device.get('model', 'Device')}: sync stream set to {STREAM_MODE_NAMES[mode]}",
+                NOTICE_SUCCESS,
+            )
+            return True
+        except Exception:
+            logger.warning("Sync stream change failed", exc_info=True)
+            self._notify("Could not change the sync stream.", NOTICE_ERROR)
             return False
 
     def set_color_correction_at(self, index: int, enabled: bool) -> bool:
