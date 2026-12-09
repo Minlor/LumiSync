@@ -16,6 +16,11 @@ All notable changes to LumiSync are recorded here.
 - In the LED layout's Test colors, each LED keeps its own colour on the
   strip and in the preview, so a dragged tile visibly moves to its new spot
   (thanks @tchrisbaker, #73).
+- Moving the LED layout's Capture depth slider keeps the zone order you set
+  with drag, Reverse order and Shift start, instead of resetting it to the
+  default.
+- Test colors on lights with 11 to 13 zones are now blue, chartreuse and
+  rose for the extra LEDs, instead of near-copies of the first three.
 
 ## 1.0.1 — 2026-12-07
 

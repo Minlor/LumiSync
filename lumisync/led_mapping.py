@@ -220,6 +220,46 @@ def shift_mapping_start(mapping: Sequence[NormalizedRect], steps: int = 1) -> Li
     return items[offset:] + items[:offset]
 
 
+def _rect_key(rect: NormalizedRect) -> Tuple[float, float, float, float]:
+    normalized = normalize_rect(rect)
+    return (
+        round(normalized["x"], 6),
+        round(normalized["y"], 6),
+        round(normalized["w"], 6),
+        round(normalized["h"], 6),
+    )
+
+
+def change_capture_depth(
+    mapping: Sequence[NormalizedRect],
+    zone_count: int,
+    aspect_ratio: float | int | None,
+    old_depth: float | int | None,
+    new_depth: float | int | None,
+) -> List[NormalizedRect]:
+    """Move a layout to a new capture depth, keeping the user's zone order.
+
+    Drag, Reverse Order and Shift Start only reorder the default zones. Each
+    zone is looked up in the default layout for the old depth and replaced by
+    the zone at the same place in the default layout for the new depth. A
+    layout that is not a reordering of that default (fitted from another zone
+    count, or made for another screen shape) gets the new default instead.
+    """
+    zone_count = clamp_zone_count(zone_count)
+    new_default = generate_screen_mapping(zone_count, aspect_ratio, new_depth)
+    if len(mapping) != zone_count:
+        return new_default
+    old_default = generate_screen_mapping(zone_count, aspect_ratio, old_depth)
+    positions = {_rect_key(rect): index for index, rect in enumerate(old_default)}
+    order: List[int] = []
+    for rect in mapping:
+        index = positions.get(_rect_key(rect))
+        if index is None or index in order:
+            return new_default
+        order.append(index)
+    return [dict(new_default[index]) for index in order]
+
+
 def load_mapping_from_settings(
     settings: Any,
     zone_count: int,
