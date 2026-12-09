@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, QRect, QRectF, QSettings, Qt, QTimer, Signal
@@ -58,6 +57,12 @@ TEST_COLORS: List[Tuple[int, int, int]] = [
     (0, 128, 255),
     (0, 255, 128),
     (255, 255, 255),
+    # Blue, chartreuse and rose fill the widest gaps left by the first ten,
+    # so 11-13 zone lights still get a colour per LED that is easy to tell
+    # apart on the strip.
+    (0, 0, 255),
+    (128, 255, 0),
+    (255, 0, 128),
 ]
 
 
@@ -65,20 +70,6 @@ def zone_test_color(index: int) -> Tuple[int, int, int]:
     if index < len(TEST_COLORS):
         return TEST_COLORS[index]
     color = QColor.fromHsv((index * 37) % 360, 210, 255)
-    return color.red(), color.green(), color.blue()
-
-
-def rect_test_color(rect: NormalizedRect) -> Tuple[int, int, int]:
-    normalized = led_mapping.normalize_rect(rect)
-    center_x = normalized["x"] + normalized["w"] / 2
-    center_y = normalized["y"] + normalized["h"] / 2
-    if abs(center_x - 0.5) < 0.001 and abs(center_y - 0.5) < 0.001:
-        return 255, 255, 255
-
-    angle = math.atan2(center_y - 0.5, center_x - 0.5)
-    hue = int(((angle + math.pi) / (2 * math.pi)) * 359)
-    value = 210 + int(min(45, math.hypot(center_x - 0.5, center_y - 0.5) * 90))
-    color = QColor.fromHsv(hue, 220, value)
     return color.red(), color.green(), color.blue()
 
 
@@ -588,13 +579,17 @@ class LedMappingWidget(QWidget):
             self._update_test_display()
 
     def _on_capture_depth_changed(self, value: int) -> None:
+        old_depth = self._capture_depth
         self._capture_depth = led_mapping.clamp_capture_depth(value / 100)
         self.capture_depth_label.setText(f"{int(round(self._capture_depth * 100))}%")
         self.settings.setValue(led_mapping.CAPTURE_DEPTH_KEY, self._capture_depth)
+        # Keep the zone order the user set with drag, Reverse and Shift.
         self.screen_preview.set_mapping(
-            led_mapping.generate_screen_mapping(
+            led_mapping.change_capture_depth(
+                self.screen_preview.get_mapping(),
                 self._segment_count,
                 self._aspect_ratio,
+                old_depth,
                 self._capture_depth,
             )
         )
@@ -841,5 +836,4 @@ __all__ = [
     "TEST_COLORS",
     "fit_led_colors_to_device",
     "fit_led_mapping_to_count",
-    "rect_test_color",
 ]

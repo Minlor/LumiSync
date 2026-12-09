@@ -28,7 +28,7 @@ from lumisync.sync import monitor
 from lumisync.gui.widgets.led_mapping_widget import (
     LedMappingWidget,
     fit_led_colors_to_device,
-    rect_test_color,
+    zone_test_color,
 )
 
 
@@ -424,12 +424,6 @@ class SegmentCountTests(unittest.TestCase):
         self.assertTrue(events[1][2])
         self.assertEqual(events[2], "razer off")
 
-    def test_rect_test_color_is_tied_to_screen_position(self):
-        left = rect_test_color({"x": 0.0, "y": 0.25, "w": 0.25, "h": 0.5})
-        right = rect_test_color({"x": 0.75, "y": 0.25, "w": 0.25, "h": 0.5})
-
-        self.assertNotEqual(left, right)
-
     def test_capture_depth_control_persists_and_regenerates_mapping(self):
         saved = {}
 
@@ -446,6 +440,56 @@ class SegmentCountTests(unittest.TestCase):
 
         self.assertEqual(saved[led_mapping.CAPTURE_DEPTH_KEY], 0.45)
         self.assertEqual(widget.get_mapping()[0]["h"], 0.45)
+
+    def test_capture_depth_change_keeps_the_custom_zone_order(self):
+        saved = {}
+
+        class FakeSettings:
+            def value(self, key, default=None):
+                return saved.get(key, default)
+
+            def setValue(self, key, value):
+                saved[key] = value
+
+        widget = LedMappingWidget(FakeSettings())
+        widget.set_mapping_context(12, 16 / 9)
+        widget._reverse_order()
+        widget._shift_start(1)
+        widget._on_zone_swap(0, 5)
+        custom = widget.get_mapping()
+        old_default = led_mapping.generate_screen_mapping(12, 16 / 9, widget._capture_depth)
+        order = [old_default.index(rect) for rect in custom]
+
+        widget._on_capture_depth_changed(45)
+
+        new_default = led_mapping.generate_screen_mapping(12, 16 / 9, 0.45)
+        self.assertEqual(widget.get_mapping(), [new_default[index] for index in order])
+        self.assertEqual(
+            led_mapping.parse_normalized_mapping(saved[led_mapping.NORMALIZED_MAPPING_KEY]),
+            widget.get_mapping(),
+        )
+
+    def test_capture_depth_change_rebuilds_a_layout_that_is_not_a_reordering(self):
+        fitted = led_mapping.fit_normalized_mapping_to_count(
+            led_mapping.generate_screen_mapping(4), 12
+        )
+
+        result = led_mapping.change_capture_depth(fitted, 12, 16 / 9, 0.2, 0.45)
+
+        self.assertEqual(result, led_mapping.generate_screen_mapping(12, 16 / 9, 0.45))
+
+    def test_test_colors_stay_far_apart_up_to_thirteen_leds(self):
+        colors = [zone_test_color(index) for index in range(13)]
+
+        def distance(first, second):
+            return sum((a - b) ** 2 for a, b in zip(first, second)) ** 0.5
+
+        # LEDs 11-13 used to repeat near-copies of LEDs 1-3 (LED 11 was
+        # red-orange next to LED 1's red), which made long strips hard to read.
+        for index in range(10, 13):
+            for other in range(13):
+                if other != index:
+                    self.assertGreaterEqual(distance(colors[index], colors[other]), 120)
 
     def test_saved_monitor_mapping_can_use_custom_zone_count(self):
         mapping = [
