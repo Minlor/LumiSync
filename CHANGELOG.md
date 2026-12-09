@@ -21,6 +21,13 @@ All notable changes to LumiSync are recorded here.
   default.
 - Test colors on lights with 11 to 13 zones are now blue, chartreuse and
   rose for the extra LEDs, instead of near-copies of the first three.
+- Govee H7020 string lights now follow screen and music sync as one colour.
+  They ignore the per-zone stream that other Govee lights use, so sync did
+  nothing on them (#49).
+- A light's details panel has a Sync stream choice for Govee lights on the
+  local connection: per zone, one colour, or per bulb (experimental). Per
+  bulb sends each bulb's colour with a different command; try it if per
+  zone does nothing on your light.
 
 ## 1.0.1 — 2026-12-07
 

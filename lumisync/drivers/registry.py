@@ -176,3 +176,16 @@ def capabilities_for_device(device: DeviceLike):
 
 def is_cloud(device: DeviceLike) -> bool:
     return str(device.get("transport", "")).lower() in ("govee_cloud", "govee_account", "tuya_cloud")
+
+
+def is_govee_lan(device: DeviceLike) -> bool:
+    """Whether :func:`create_adapter` drives this descriptor with the Govee LAN adapter.
+
+    Only those lights have a sync stream choice (razer, one colour, ptReal);
+    cloud, Bluetooth, Tuya and USB lighting have their own drivers.
+    """
+    try:
+        transport = str(device.get("transport") or "").strip().lower()
+    except AttributeError:
+        return False
+    return transport in ("", "lan", "govee", "govee_lan") and _type(device) not in _TYPES_WITH_ADAPTERS

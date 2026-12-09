@@ -18,9 +18,10 @@ from PySide6.QtWidgets import (
 )
 
 from ... import connection, led_mapping, utils
-from ...device import is_local_hardware
+from ...device import DeviceLike, is_local_hardware
 from ...drivers import pool
-from ...drivers.registry import capabilities_for_device
+from ...drivers.govee_lan import STREAM_MODE_PTREAL, STREAM_MODE_SINGLE, govee_stream_mode
+from ...drivers.registry import capabilities_for_device, is_govee_lan
 from ...led_mapping import NormalizedRect
 from ...sync import processing
 from ..controllers.background import start_task
@@ -80,6 +81,22 @@ def fit_led_colors_to_device(
     """Resize LED mapping colors to the segment count expected by one device."""
     segment_count = connection.get_segment_count(device, default=len(DEFAULT_LED_MAPPING))
     return utils.resample_colors_to_count(led_colors, segment_count)
+
+
+def uses_adapter_for_test_colors(device: DeviceLike) -> bool:
+    """Whether Test colors drives a light through its adapter, not razer frames.
+
+    Tuya strips cannot read the Govee sync-server protocol (UDP JSON) and
+    lighting on this PC (RGB Fusion 2) has no IP. A Govee light on the
+    one-colour or per-bulb stream ignores razer frames (issue #49). None of
+    them get razer frames or razer on/off.
+    """
+    if str(device.get("transport", "lan")).lower() == "tuya" or is_local_hardware(device):
+        return True
+    return is_govee_lan(device) and govee_stream_mode(device) in (
+        STREAM_MODE_SINGLE,
+        STREAM_MODE_PTREAL,
+    )
 
 
 def fit_led_mapping_to_count(
@@ -660,7 +677,8 @@ class LedMappingWidget(QWidget):
             server = self.sync_controller.server
             if server:
                 for device in devices:
-                    connection.switch_razer(server, device, True)
+                    if not uses_adapter_for_test_colors(device):
+                        connection.switch_razer(server, device, True)
                 self._razer_mode_enabled = True
         except Exception:
             pass
@@ -680,7 +698,8 @@ class LedMappingWidget(QWidget):
             server = self.sync_controller.server
             if server:
                 for device in devices:
-                    connection.switch_razer(server, device, False)
+                    if not uses_adapter_for_test_colors(device):
+                        connection.switch_razer(server, device, False)
         except Exception:
             pass
         finally:
@@ -763,23 +782,29 @@ class LedMappingWidget(QWidget):
             if not devices:
                 return
 
-            # Tuya strips cannot read the Govee sync-server protocol (UDP
-            # JSON); drive them through their transport adapter exactly like a
-            # live sync run does. Adapter work is queued off the GUI thread:
-            # connecting to a Tuya device takes seconds and froze the mapping
-            # dialog when done inline.
-            # Lighting on this PC (RGB Fusion 2) has no IP either; same path.
-            tuya_devices = [
-                d for d in devices
-                if str(d.get("transport", "lan")).lower() == "tuya" or is_local_hardware(d)
-            ]
-            govee = [d for d in devices if d not in tuya_devices]
+            # Lights that cannot take razer frames (see uses_adapter_for_test_colors)
+            # are driven through their transport adapter exactly like a live
+            # sync run does.
+            driver_devices = [d for d in devices if uses_adapter_for_test_colors(d)]
+            razer_devices = [d for d in devices if not uses_adapter_for_test_colors(d)]
 
-            for device in tuya_devices:
+            for device in driver_devices:
                 colors = utils.resample_colors_to_count(
                     led_colors, capabilities_for_device(device).segment_count
                 )
+                if is_govee_lan(device):
+                    # A Govee command is one UDP datagram on the shared
+                    # socket, so it is sent now: queued, the black frame that
+                    # ends the test would run after the socket is closed.
+                    self.sync_controller._ensure_server()
+                    server = self.sync_controller.server
+                    if server:
+                        pool.acquire(device, server).set_segments(colors)
+                    continue
 
+                # Adapter work is queued off the GUI thread: connecting to a
+                # Tuya device takes seconds and froze the mapping dialog when
+                # done inline.
                 def do_send(dev=device, frame=colors):
                     pool.acquire(dev, self.sync_controller.server).set_segments(frame)
 
@@ -788,15 +813,15 @@ class LedMappingWidget(QWidget):
                         self.selection_label.setText(f"{dev.get('model', 'Device')}: {error[:26]}")
 
                 start_task(do_send, on_done)
-            if govee:
+            if razer_devices:
                 self.sync_controller._ensure_server()
                 server = self.sync_controller.server
                 if server:
                     if not skip_razer_enable and not self._razer_mode_enabled:
-                        for device in govee:
+                        for device in razer_devices:
                             connection.switch_razer(server, device, True)
                         self._razer_mode_enabled = True
-                    for device in govee:
+                    for device in razer_devices:
                         payload = utils.convert_colors(
                             fit_led_colors_to_device(device, led_colors)
                         )
