@@ -184,7 +184,7 @@ export default function Home({ version }: { version: string }) {
           <a className="downloadOption" href={downloads.linux}><FaLinux aria-hidden="true" /><span><strong>Linux</strong><small>AppImage · x86_64</small></span><ArrowDownToLine aria-hidden="true" /></a>
           <a className="downloadOption" href={downloads.pypi}><FaPython aria-hidden="true" /><span><strong>Install with pip</strong><small>Python 3.11+ · advanced</small></span><ArrowRight aria-hidden="true" /></a>
         </div>
-        <p className="requirements">Windows 10/11. Linux AppImage requires glibc 2.35+; screen sync requires X11. macOS and Wayland capture are in progress.</p>
+        <p className="requirements">Windows 10/11. Linux AppImage requires glibc 2.35+; screen sync works on X11 and is experimental on Wayland. macOS screen capture is in progress.</p>
         <p className="releaseNote"><a href={releaseNotes}>Release notes</a> · <a href={accountGuide}>Account setup</a></p>
       </section>
 
