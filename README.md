@@ -224,8 +224,9 @@ empty, the app logs a warning and checks only the release's own checksum.
 > music sync, and manual control work on X11 and Wayland. Screen (monitor)
 > sync works on X11/Xorg; **on Wayland it is experimental**. It shares the
 > screen through the desktop's screen-sharing portal and PipeWire, so it needs
-> `xdg-desktop-portal` with your desktop's backend (GNOME, KDE or wlr),
-> PipeWire, and GStreamer's PipeWire plugin:
+> `xdg-desktop-portal` with your desktop's backend (GNOME, KDE or wlr; on
+> Hyprland `xdg-desktop-portal-hyprland`), PipeWire, and GStreamer's PipeWire
+> plugin:
 >
 > - Debian/Ubuntu: `sudo apt install gstreamer1.0-pipewire gstreamer1.0-tools`
 > - Fedora: `sudo dnf install pipewire-gstreamer`
@@ -234,8 +235,9 @@ empty, the app logs a warning and checks only the release's own checksum.
 > The desktop's sharing dialog asks once which screen to share (and remembers
 > it where the desktop supports that); the Display setting applies only on
 > Windows and X11. Without these packages Monitor sync says what to install.
-> Wayland capture has so far been verified on a headless wlroots session only,
-> not yet on GNOME or KDE. macOS screen capture is not supported.
+> Wayland capture is confirmed on Hyprland (thanks @devendr4, #5) and on a
+> headless wlroots session, but not yet on GNOME or KDE. macOS screen capture
+> is not supported.
 >
 > **Music sync on Linux:** "Current Artwork" colours come from the playing
 > MPRIS player's cover and need `busctl` (systemd) or `gdbus` (GLib).
@@ -394,6 +396,7 @@ application setup; review those images for private details before sharing.
 - [x] Device capability controls and supported plug metering
 - [x] iDotMatrix drawing and display tools
 - [x] Wayland screen capture (experimental, through the screen-sharing portal)
+- [x] Wayland capture verified on Hyprland
 - [ ] Wayland capture verified on GNOME and KDE
 - [ ] macOS screen capture
 - [x] Basic color control mode
