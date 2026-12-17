@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@astrojs/react": "7.1.9",
-    "astro": "7.4.14",
+    "astro": "7.5.1",
     "lucide-react": "^1.88.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
