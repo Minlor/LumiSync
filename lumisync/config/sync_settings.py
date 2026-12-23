@@ -28,6 +28,8 @@ SYNC_SETTINGS_KEYS = {
     "music_auto_gain": "sync/music_auto_gain",
     "music_smoothing": "sync/music_smoothing",
     "music_palette": "sync/music_palette",
+    "music_solid_color": "sync/music_solid_color",
+    "music_custom_colors": "sync/music_custom_colors",
     "music_reaction": "sync/music_reaction",
     "monitor_brightness": "sync/monitor/brightness",
     "monitor_boost": "sync/monitor/boost",
@@ -46,6 +48,22 @@ DEVICE_BRIGHTNESS_DEFAULT = 1.0
 
 # Fields resolved at runtime and never written to settings.json or QSettings.
 RUNTIME_ONLY_FIELDS = frozenset({"monitor_display_name"})
+_MUSIC_COLOR_FIELDS = ("music_solid_color", "music_custom_colors")
+
+
+def _rgb(value: Any) -> audio.RGB | None:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        return None
+    if any(type(channel) is not int or not 0 <= channel <= 255 for channel in value):
+        return None
+    return value[0], value[1], value[2]
+
+
+def _custom_colors(value: Any, fallback: tuple[audio.RGB, ...]) -> tuple[audio.RGB, ...]:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        return fallback
+    colors = tuple(color for entry in value if (color := _rgb(entry)) is not None)
+    return colors if len(colors) == 3 else fallback
 
 
 def _coerce_float(value: Any, fallback: float, low: float, high: float) -> float:
@@ -139,6 +157,8 @@ class SyncSettings:
     music_auto_gain: bool = True
     music_smoothing: float = 0.6
     music_palette: str = audio.PALETTE_RGB
+    music_solid_color: audio.RGB = audio.DEFAULT_SOLID_COLOR
+    music_custom_colors: tuple[audio.RGB, ...] = audio.DEFAULT_CUSTOM_COLORS
     music_reaction: str = audio.REACTION_FLOW
     music_brightness: float = 0.85
 
@@ -179,9 +199,15 @@ class SyncSettings:
         values = values or {}
 
         def value(name: str) -> Any:
-            if name in values:
-                return values[name]
-            return values.get(SYNC_SETTINGS_KEYS.get(name, name))
+            raw = values.get(name, values.get(SYNC_SETTINGS_KEYS.get(name, name)))
+            # QSettings uses JSON text so nested colours never need a Qt
+            # Python object. The shared settings file holds ordinary arrays.
+            if name in _MUSIC_COLOR_FIELDS and isinstance(raw, str):
+                try:
+                    return json.loads(raw)
+                except ValueError:
+                    return None
+            return raw
 
         return cls(
             monitor_fps=_coerce_int(value("monitor_fps"), base.monitor_fps, 10, 144),
@@ -207,6 +233,8 @@ class SyncSettings:
                 if str(value("music_palette")) in audio.PALETTES
                 else base.music_palette
             ),
+            music_solid_color=_rgb(value("music_solid_color")) or base.music_solid_color,
+            music_custom_colors=_custom_colors(value("music_custom_colors"), base.music_custom_colors),
             music_reaction=(
                 str(value("music_reaction"))
                 if str(value("music_reaction")) in audio.REACTIONS
@@ -245,8 +273,18 @@ class SyncSettings:
         for name in SYNC_SETTINGS_KEYS:
             if name == "device_brightness":
                 settings.setValue(SYNC_SETTINGS_KEYS[name], self.device_brightness_json())
+            elif name in _MUSIC_COLOR_FIELDS:
+                settings.setValue(SYNC_SETTINGS_KEYS[name], json.dumps(getattr(self, name)))
             else:
                 settings.setValue(SYNC_SETTINGS_KEYS[name], getattr(self, name))
+
+    def music_palette_colors(self, palette: str) -> tuple[audio.RGB, ...] | None:
+        """An immutable snapshot for every light rendering the same audio frame."""
+        if palette == audio.PALETTE_SOLID:
+            return (self.music_solid_color,)
+        if palette == audio.PALETTE_CUSTOM:
+            return self.music_custom_colors
+        return None
 
     def device_brightness_json(self) -> str:
         """The per-light levels as stored in QSettings (non-default entries only)."""

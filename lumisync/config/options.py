@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 def _detect_compositor() -> str:
     """Detects the display server for a Unix platform."""
+    if platform.system() == "Darwin":
+        return "quartz"
     if (
         os.environ.get("WAYLAND_DISPLAY")
         or os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"

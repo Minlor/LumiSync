@@ -567,20 +567,26 @@ BUILTIN: Dict[str, SkuCapabilities] = {
 _RUNTIME: Dict[str, SkuCapabilities] = dict(BUILTIN)
 
 
-def _normalize(sku: Optional[str]) -> str:
-    return str(sku).strip().upper() if sku else ""
+def normalize_sku(sku: Optional[str]) -> str:
+    """Accept the manual add dialog's 'Govee H6199' form as well as a bare SKU."""
+    key = str(sku).strip().upper() if sku else ""
+    if key.startswith("GOVEE "):
+        candidate = key[6:].strip()
+        if re.fullmatch(r"H[A-Z0-9]{4}", candidate):
+            return candidate
+    return key
 
 
 def register(cap: SkuCapabilities) -> None:
     """Add or override a catalog entry at runtime."""
-    key = _normalize(cap.sku)
+    key = normalize_sku(cap.sku)
     if key:
         _RUNTIME[key] = cap
 
 
 def capabilities_for(sku: Optional[str]) -> Optional[SkuCapabilities]:
     """Return capabilities for a SKU, or None if unknown."""
-    return _RUNTIME.get(_normalize(sku))
+    return _RUNTIME.get(normalize_sku(sku))
 
 
 def segment_count_for(sku: Optional[str]) -> Optional[int]:
@@ -617,7 +623,7 @@ def parse_govee_cache(text: str) -> Dict[str, SkuCapabilities]:
     for entry in entries if isinstance(entries, list) else []:
         if not isinstance(entry, dict):
             continue
-        sku = _normalize(entry.get("sku"))
+        sku = normalize_sku(entry.get("sku"))
         if not sku:
             continue
         try:

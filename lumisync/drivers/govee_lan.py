@@ -230,12 +230,7 @@ class GoveeLanAdapter(TransportAdapter):
             self._switch_razer_reliably(True)
 
     def keep_stream_alive(self) -> None:
-        """Re-assert Razer mode during a long stream.
-
-        The device drops out of Razer mode after a reboot, after the Govee
-        app takes over, or after a pause longer than its timeout (PC sleep,
-        lock screen). The sync session calls this periodically.
-        """
+        """Restore Razer mode after a pause, before sending the next frame."""
         if self._uses_razer_stream():
             connection.switch_razer(self._socket(), self.device, True)
 

@@ -22,7 +22,7 @@ from ..config.sync_settings import SyncSettings
 from ..device import Device, DeviceLike, as_device
 from ..drivers import pool
 from ..drivers.base import TransportAdapter
-from . import artwork, audio, monitor, processing, streaming, system_volume
+from . import artwork, audio, monitor, processing, streaming, system_volume, wayland_capture
 
 RGB = Tuple[int, int, int]
 MappingProvider = Callable[[int, float], List[led_mapping.NormalizedRect]]
@@ -35,10 +35,8 @@ StartedCallback = Callable[[int], None]
 REPEAT_SEND_ERROR_AFTER = 30.0
 _SENDER_STOPPED = "the frame sender stopped."
 
-# Stream modes such as Govee's Razer/DreamView are enabled by one unacknowledged
-# packet and time out on the device. Re-arm them on a schedule, and before the
-# first frame after a pause (capture backoff, lock screen, PC sleep).
-STREAM_KEEPALIVE_INTERVAL = 10.0
+# A pause in successful writes (capture backoff, sleep, network failure) can
+# time out a stream. Regular colour frames already keep an active stream alive.
 STREAM_RESUME_GAP = 2.0
 
 # Consecutive screen-capture failures before the displays are re-enumerated.
@@ -103,6 +101,35 @@ def _frame_is_black(frame: np.ndarray) -> bool:
     return not bool(sample.any())
 
 
+def _stream_writer(adapter: TransportAdapter) -> Callable[[Sequence[RGB]], None]:
+    """Serialize mode recovery with frame writes on this device's sender.
+
+    Re-enabling Razer mode while frames are flowing can briefly blank a strip
+    (#54, #80). Measure gaps between writes, not submissions to the queue.
+    Start the clock at begin_stream so waiting for a share picker counts too.
+    """
+    keep_alive = getattr(adapter, "keep_stream_alive", None)
+    last_active = time.monotonic()
+    retry = False
+
+    def send_frame(colors: Sequence[RGB]) -> None:
+        nonlocal last_active, retry
+        now = time.monotonic()
+        if now - last_active > STREAM_RESUME_GAP and callable(keep_alive):
+            last_active = now
+            try:
+                keep_alive()
+                retry = False
+            except Exception:
+                # Still try the frame. Rate-limit retries even on a dead link.
+                retry = True
+        adapter.set_segments(list(colors))
+        if not retry:
+            last_active = now
+
+    return send_frame
+
+
 class SyncSession:
     """Run monitor or music sync for a set of devices.
 
@@ -144,8 +171,6 @@ class SyncSession:
         self.senders: Dict[str, Any] = {}
         self._keys: List[Tuple[Device, str]] = []
         self._sender_errors: Dict[str, _SendFailure] = {}
-        self._last_submit_at: Dict[str, float] = {}
-        self._last_keepalive_at: Dict[str, float] = {}
         self._screen_grab: Any = None
         self._stuck_captures: List[Any] = []
 
@@ -241,6 +266,7 @@ class SyncSession:
     def _open_devices(self) -> bool:
         """Open every device independently so one failure cannot stop the rest."""
         failures: List[str] = []
+        writers: Dict[str, Callable[[Sequence[RGB]], None]] = {}
         for index, device in enumerate(self.devices):
             key = f"{device.identity or 'device'}:{index}"
             adapter = None
@@ -257,8 +283,7 @@ class SyncSession:
                 continue
             self.adapters[key] = adapter
             self._keys.append((device, key))
-            # begin_stream() just armed the stream mode.
-            self._last_keepalive_at[key] = time.monotonic()
+            writers[key] = _stream_writer(adapter)
             # Stop was requested while connecting: do not open the rest, but
             # still let the caller tear down the device we just opened.
             if self.stop_event.is_set():
@@ -278,12 +303,9 @@ class SyncSession:
         for device, key in list(self._keys):
             adapter = self.adapters[key]
 
-            def send_frame(colors: Sequence[RGB], _adapter=adapter) -> None:
-                _adapter.set_segments(list(colors))
-
             try:
                 self.senders[key] = self._sender_factory(
-                    send_frame,
+                    writers[key],
                     max_hz=_max_update_hz(adapter.capabilities),
                 )
             except Exception as exc:
@@ -320,8 +342,6 @@ class SyncSession:
         self.adapters.clear()
         self._keys.clear()
         self._sender_errors.clear()
-        self._last_submit_at.clear()
-        self._last_keepalive_at.clear()
 
     def _device_rate_cap(self) -> Optional[float]:
         """The fastest update rate any open device accepts, if known."""
@@ -338,37 +358,6 @@ class SyncSession:
         if rate_cap is not None:
             rate = min(rate, rate_cap)
         return 1.0 / max(1.0, rate)
-
-    # -------------------------------------------------------- stream keepalive
-
-    def _keep_alive(self, key: str, now: float) -> None:
-        self._last_keepalive_at[key] = now
-        adapter = self.adapters.get(key)
-        keep_alive = getattr(adapter, "keep_stream_alive", None)
-        if not callable(keep_alive):
-            return
-        try:
-            keep_alive()
-        except Exception:
-            # The next scheduled keepalive retries; frames keep flowing.
-            pass
-
-    def _keep_streams_alive(self, now: float) -> None:
-        """Re-arm every device's stream mode about every ten seconds."""
-        for _device, key in self._keys:
-            last = self._last_keepalive_at.get(key)
-            if last is None:
-                self._last_keepalive_at[key] = now
-            elif now - last >= STREAM_KEEPALIVE_INTERVAL:
-                self._keep_alive(key, now)
-
-    def _submit(self, key: str, frame: Sequence[RGB], now: float) -> None:
-        """Queue a frame, re-arming the stream first if the device went quiet."""
-        last = self._last_submit_at.get(key)
-        if last is not None and now - last > STREAM_RESUME_GAP:
-            self._keep_alive(key, now)
-        self.senders[key].submit(frame)
-        self._last_submit_at[key] = now
 
     def _drain_sender_errors(self, now: Optional[float] = None) -> None:
         """Surface each device's send failures once per failure episode.
@@ -508,7 +497,6 @@ class SyncSession:
 
         while not self.stop_event.is_set():
             frame_start = time.monotonic()
-            self._keep_streams_alive(frame_start)
             # Periodically drop the mapping cache so edits made in the LED
             # Mapping tab are picked up mid-sync.
             mapping_check_counter += 1
@@ -586,6 +574,13 @@ class SyncSession:
                 continue
 
             if frame is None:
+                if last_frame is None and isinstance(
+                    getattr(self._screen_grab, "camera", None), wayland_capture.CaptureHandle
+                ):
+                    # The portal picker can stay open indefinitely. Its reader
+                    # times out only after a screen has actually been shared.
+                    self._wait(0.05)
+                    continue
                 now = time.monotonic()
                 if frame_missing_since is None:
                     frame_missing_since = now
@@ -725,7 +720,7 @@ class SyncSession:
                         last_sent_at=last_sent_at.get(key),
                         now=now,
                     ):
-                        self._submit(key, smoothed, now)
+                        self.senders[key].submit(smoothed)
                         last_sent[key] = smoothed
                         last_sent_at[key] = now
                 last_processing_error = None
@@ -824,7 +819,6 @@ class SyncSession:
                         # the silence soundcard queued meanwhile is dropped.
                         break
                     last_iteration = frame_start
-                    self._keep_streams_alive(frame_start)
                     if frame_start >= next_output_check:
                         next_output_check = frame_start + 2.0
                         current_output = _audio_output_id()
@@ -872,10 +866,13 @@ class SyncSession:
                             bands, volume_probe.linear_gain()
                         )
                         bands = normalizer.process(bands)
+                    # A live edit must not pair new colours with the previous
+                    # palette or change the palette halfway through a group.
+                    palette = self.settings.music_palette
                     palette_colors = (
                         artwork_provider.get_colors()
-                        if self.settings.music_palette == audio.PALETTE_ALBUM_ART
-                        else None
+                        if palette == audio.PALETTE_ALBUM_ART
+                        else self.settings.music_palette_colors(palette)
                     )
 
                     if active_reaction != self.settings.music_reaction:
@@ -897,7 +894,7 @@ class SyncSession:
                             bands,
                             reaction=self.settings.music_reaction,
                             gain=self.settings.music_gain,
-                            palette=self.settings.music_palette,
+                            palette=palette,
                             palette_colors=palette_colors,
                         )
 
@@ -924,7 +921,7 @@ class SyncSession:
                             frame,
                             self.settings.frame_brightness("music", device.identity),
                         )
-                        self._submit(key, adjusted, now)
+                        self.senders[key].submit(adjusted)
                         last_output_at[key] = now
 
                         if (

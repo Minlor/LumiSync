@@ -224,6 +224,38 @@ class ResponsiveAppUiTests(unittest.TestCase):
         page._refresh_chip_strips()
         self.assertTrue(note.isHidden())
 
+    def test_opening_layout_waits_for_the_worker_to_release_the_lights(self):
+        controller = self.sync()
+        page = self.show(ModesView(controller, self.devices(), mode="monitor"), 1020, 760)
+        controller.is_syncing = Mock(return_value=True)
+        controller.current_sync_mode = "music"
+        widget = page.led_mapping_widget
+        with patch.object(widget, "start_test_mode_if_not_active") as start:
+            page._toggle_led_mapping()
+            controller.stop_sync.assert_called_once()
+            start.assert_not_called()
+            self.assertFalse(widget.isEnabled())
+            controller.is_syncing.return_value = False
+            controller.current_sync_mode = None
+            controller.sync_stopped.emit()
+            self.assertTrue(widget.isEnabled())
+            controller.sync_stopped.emit()
+            start.assert_called_once()
+            page._toggle_led_mapping()
+            controller.start_music_sync.assert_called_once()
+
+    def test_closing_layout_before_stop_finishes_cancels_the_test(self):
+        controller = self.sync()
+        page = self.show(ModesView(controller, self.devices(), mode="monitor"), 1020, 760)
+        controller.is_syncing = Mock(return_value=True)
+        controller.current_sync_mode = "monitor"
+        with patch.object(page.led_mapping_widget, "start_test_mode_if_not_active") as start:
+            page._toggle_led_mapping()
+            page._toggle_led_mapping()
+            controller.sync_stopped.emit()
+            start.assert_not_called()
+            controller.start_monitor_sync.assert_called_once()
+
     def test_monitor_display_picker_persists_and_reaches_the_sync_controller(self):
         controller = self.sync()
         page = self.show(ModesView(controller, self.devices(), mode="monitor"), 1020, 760)
@@ -600,6 +632,22 @@ class ResponsiveAppUiTests(unittest.TestCase):
                     dialog.remember_key.setChecked(False)
                 self.click(dialog.add_button)
                 self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+    def test_wrapped_capture_error_fits_after_replacement_and_window_resize(self):
+        from lumisync.sync.wayland_capture import STOPPED_MESSAGE
+
+        host = self.show(QWidget(), 740, 580)
+        manager = ToastManager(host)
+        manager.error("Capture: waiting")
+        manager.error(f"Capture: {STOPPED_MESSAGE}")
+        self.assertEqual(len(manager._toasts), 1)
+        toast = manager._toasts[0]
+        for width in (740, 362, 580):
+            host.resize(width, 580)
+            self.app.processEvents()
+            label = toast.label
+            self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+            self.assertTrue(host.contentsRect().contains(toast.geometry()))
 
     def test_navigation_keyboard_and_notification_dismissal_have_real_destinations(self):
         shell = NavigationShell()

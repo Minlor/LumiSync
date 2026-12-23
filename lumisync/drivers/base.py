@@ -122,11 +122,9 @@ class TransportAdapter(abc.ABC):
     def keep_stream_alive(self) -> None:
         """Re-arm the stream mode :meth:`begin_stream` enabled, cheaply.
 
-        The sync session calls this about every ten seconds and right before
-        the first frame after a pause of more than two seconds, so a device
-        that dropped out of its stream mode (lost packet, reboot, timeout)
-        picks the stream up again. It must stay cheap and must not redo a
-        heavy :meth:`begin_stream`. Default is a no-op.
+        The sender calls this before the first frame after more than two
+        seconds without a successful write. It must stay cheap and must not
+        redo a heavy :meth:`begin_stream`. Default is a no-op.
         """
 
     def end_stream(self) -> None:

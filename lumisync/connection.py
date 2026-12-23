@@ -706,7 +706,7 @@ def set_brightness(
 
 def is_h6080_sku(sku: Optional[str]) -> bool:
     """Return True if the SKU belongs to the H6080 device family."""
-    return str(sku or "").strip().upper().startswith("H608")
+    return sku_catalog.normalize_sku(sku).startswith("H608")
 
 
 # SKUs that use the 0x0B color command instead of colorwc.
@@ -719,12 +719,12 @@ _0X0B_SKUS: set[str] = set()
 
 def is_0x0b_sku(sku: Optional[str]) -> bool:
     """Return True if the SKU uses the 0x0B color protocol instead of colorwc."""
-    return str(sku or "").strip().upper() in _0X0B_SKUS
+    return sku_catalog.normalize_sku(sku) in _0X0B_SKUS
 
 
 def register_0x0b_sku(sku: str) -> None:
     """Register a SKU as using the 0x0B color protocol."""
-    _0X0B_SKUS.add(str(sku).strip().upper())
+    _0X0B_SKUS.add(sku_catalog.normalize_sku(sku))
 
 
 def build_h6080_color_json(

@@ -478,16 +478,16 @@ class SegmentCountTests(unittest.TestCase):
 
         self.assertEqual(result, led_mapping.generate_screen_mapping(12, 16 / 9, 0.45))
 
-    def test_test_colors_stay_far_apart_up_to_thirteen_leds(self):
-        colors = [zone_test_color(index) for index in range(13)]
+    def test_test_colors_stay_far_apart_up_to_fifteen_leds(self):
+        colors = [zone_test_color(index) for index in range(15)]
 
         def distance(first, second):
             return sum((a - b) ** 2 for a, b in zip(first, second)) ** 0.5
 
         # LEDs 11-13 used to repeat near-copies of LEDs 1-3 (LED 11 was
         # red-orange next to LED 1's red), which made long strips hard to read.
-        for index in range(10, 13):
-            for other in range(13):
+        for index in range(10, 15):
+            for other in range(15):
                 if other != index:
                     self.assertGreaterEqual(distance(colors[index], colors[other]), 120)
 

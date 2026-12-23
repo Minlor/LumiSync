@@ -448,6 +448,33 @@ class LedTestRoutingTests(_QtCase):
         blobs = razer_blobs(socket, self.RAZER["ip"])
         self.assertEqual([blob[4] for blob in blobs], [1, 0])
 
+    def test_layout_retries_entry_then_only_refreshes_razer_colour_frames(self):
+        widget, socket = self.widget()
+        widget._start_test_mode()
+        self.assertTrue(widget._startup_retry.isActive())
+        widget._startup_retry.stop()
+        widget._retry_test_start()
+        widget._refresh_test_colors()
+        widget._refresh_test_colors()
+        self.assertEqual(
+            [b[3] for b in razer_blobs(socket, self.RAZER["ip"])],
+            [0xB1, 0xB0, 0xB1, 0xB0, 0xB0, 0xB0],
+        )
+        for device in (self.SINGLE, self.PER_BULB):
+            self.assertEqual(len(messages(socket, device["ip"])), 1)
+        widget._stop_test_mode()
+
+    def test_cancelled_layout_never_rearms_over_live_sync(self):
+        widget, socket = self.widget()
+        widget._start_test_mode()
+        widget._stop_test_mode()
+        self.assertFalse(widget._test_timer.isActive())
+        self.assertFalse(widget._startup_retry.isActive())
+        socket.sent.clear()
+        widget._retry_test_start()
+        widget._refresh_test_colors()
+        self.assertEqual(socket.sent, [])
+
     def test_stopping_the_test_sends_black_before_the_socket_closes(self):
         widget, socket = self.widget()
         widget._send_colors_to_strip([(255, 0, 0)] * 15, skip_razer_enable=False)

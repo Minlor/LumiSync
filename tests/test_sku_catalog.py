@@ -36,6 +36,16 @@ class BuiltinCatalogTests(unittest.TestCase):
 
 
 class GetSegmentCountIntegrationTests(unittest.TestCase):
+    def test_name_from_manual_add_resolves_without_guessing_from_arbitrary_names(self):
+        device = {"manual": True, "model": "Govee H6672"}
+        self.assertEqual(connection.get_segment_count(device), 14)
+        self.assertEqual(connection.get_segment_count(dict(device, segment_count_override=8)), 8)
+        self.assertEqual(connection.get_segment_count(dict(device, sku="H7020")), 15)
+        self.assertEqual(sku_catalog.capabilities_for(" govee  h7020 ").default_stream_mode, "single")
+        self.assertIsNone(sku_catalog.capabilities_for("Desk Govee H7020"))
+        self.assertIsNone(sku_catalog.capabilities_for("Govee H7020 bedroom"))
+        self.assertTrue(connection.is_h6080_sku("Govee H6080"))
+
     def test_override_beats_catalog(self):
         self.assertEqual(
             connection.get_segment_count({"model": "H619C", "segment_count_override": 4}),

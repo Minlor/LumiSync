@@ -64,6 +64,10 @@ TEST_COLORS: List[Tuple[int, int, int]] = [
     (0, 0, 255),
     (128, 255, 0),
     (255, 0, 128),
+    # The H6672 has 14 zones and the H7020 has 15 bulbs. Avoid falling
+    # back to a second near-green for LED 14 on these lights.
+    (255, 128, 230),
+    (128, 158, 255),
 ]
 
 
@@ -401,7 +405,11 @@ class LedMappingWidget(QWidget):
             if boost_signal is not None:
                 boost_signal.connect(self._on_preview_settings_changed)
         self._test_mode_active = False
-        self._test_timer: Optional[QTimer] = None
+        self._test_timer = QTimer(self)
+        self._test_timer.timeout.connect(self._refresh_test_colors)
+        self._startup_retry = QTimer(self)
+        self._startup_retry.setSingleShot(True)
+        self._startup_retry.timeout.connect(self._retry_test_start)
         self._last_test_colors: Optional[List[Tuple[int, int, int]]] = None
         self._razer_mode_enabled = False
         self._segment_count = len(DEFAULT_LED_MAPPING)
@@ -534,6 +542,9 @@ class LedMappingWidget(QWidget):
         if not self._test_mode_active:
             self._start_test_mode()
 
+    def is_testing(self) -> bool:
+        return self._test_mode_active
+
     def stop_test_mode_if_active(self) -> None:
         if self._test_mode_active:
             self._stop_test_mode()
@@ -633,9 +644,17 @@ class LedMappingWidget(QWidget):
         self._enable_razer_mode()
         self._update_test_display()
 
-        self._test_timer = QTimer(self)
-        self._test_timer.timeout.connect(self._refresh_test_colors)
-        self._test_timer.start(1000)
+        # UDP gives no acknowledgement. Repeat the initial mode switch once,
+        # then maintain it with colour frames only, just like a static screen.
+        self._startup_retry.start(75)
+        self._test_timer.start(500)
+
+    def _retry_test_start(self) -> None:
+        if not self._test_mode_active:
+            return
+        self._razer_mode_enabled = False
+        self._enable_razer_mode()
+        self._refresh_test_colors()
 
     def _stop_test_mode(self) -> None:
         self._test_mode_active = False
@@ -643,9 +662,8 @@ class LedMappingWidget(QWidget):
         self.test_button.setChecked(False)
         self.selection_label.setText("Drag a zone to swap LED positions")
 
-        if self._test_timer:
-            self._test_timer.stop()
-            self._test_timer = None
+        self._startup_retry.stop()
+        self._test_timer.stop()
 
         self.screen_preview.clear_colors()
 
@@ -774,18 +792,19 @@ class LedMappingWidget(QWidget):
             return
         try:
             led_colors = self._apply_preview_settings(led_colors)
-            if self._last_test_colors == led_colors:
-                return  # The 1 Hz timer re-sends unchanged test colors; skip.
-            self._last_test_colors = list(led_colors)
-
             devices = self.sync_controller.get_selected_devices()
             if not devices:
                 return
 
+            unchanged = self._last_test_colors == led_colors
+            if unchanged and not skip_razer_enable:
+                return
+            self._last_test_colors = list(led_colors)
             # Lights that cannot take razer frames (see uses_adapter_for_test_colors)
             # are driven through their transport adapter exactly like a live
-            # sync run does.
-            driver_devices = [d for d in devices if uses_adapter_for_test_colors(d)]
+            # sync run does. Only Razer needs repeated frames. Never replay
+            # unchanged writes to USB hardware, Tuya or command-based lights.
+            driver_devices = [] if unchanged else [d for d in devices if uses_adapter_for_test_colors(d)]
             razer_devices = [d for d in devices if not uses_adapter_for_test_colors(d)]
 
             for device in driver_devices:

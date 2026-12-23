@@ -1,3 +1,4 @@
+import ctypes
 import importlib.util
 import socket
 import sys
@@ -21,6 +22,12 @@ MISSING_CAPTURE_BACKEND_MESSAGE = (
 MISSING_X11_CAPTURE_MESSAGE = (
     "Monitor sync could not load the mss screen-capture module. Reinstall "
     "LumiSync and try again."
+)
+
+MACOS_CAPTURE_NOTE = "macOS screen capture is experimental. Start Monitor sync to allow screen recording."
+MACOS_PERMISSION_MESSAGE = (
+    "Allow screen recording for LumiSync or your terminal in System Settings > "
+    "Privacy & Security > Screen & System Audio Recording, then reopen the app."
 )
 
 WAYLAND_MESSAGE = (
@@ -55,19 +62,37 @@ class CaptureRecoveryTimeout(RuntimeError):
 def capture_supported() -> Tuple[bool, str]:
     """Return whether monitor sync can capture this session, and a message.
 
-    When capture is not possible the message says why. On Wayland a
-    supported session still carries a note (capture there is experimental);
-    callers show the message only when they have nothing else to say.
+    A supported experimental backend still carries a note. The GUI polls
+    this function, so it must never request permission to record a screen.
     """
     if GENERAL.platform == "Windows":
         if importlib.util.find_spec("dxcam") is None:
             return False, MISSING_CAPTURE_BACKEND_MESSAGE
         return True, ""
-    if GENERAL.compositor == "wayland":
+    if GENERAL.platform != "Darwin" and GENERAL.compositor == "wayland":
         return wayland_capture.availability()
     if importlib.util.find_spec("mss") is None:
         return False, MISSING_X11_CAPTURE_MESSAGE
+    if GENERAL.platform == "Darwin":
+        return True, MACOS_CAPTURE_NOTE
     return True, ""
+
+
+def _require_macos_screen_access() -> None:
+    """Ask only when starting capture, before MSS can return a blank desktop."""
+    try:
+        graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        preflight = graphics.CGPreflightScreenCaptureAccess
+        request = graphics.CGRequestScreenCaptureAccess
+    except (OSError, AttributeError):
+        # Older versions of macOS have neither permission API. Let MSS open
+        # the display directly as it does on X11.
+        return
+    for function in (preflight, request):
+        function.argtypes = []
+        function.restype = ctypes.c_bool
+    if not preflight() and not request():
+        raise ScreenSharingDeniedError(MACOS_PERMISSION_MESSAGE)
 
 
 class BoundedRecoveryWait:
@@ -271,9 +296,14 @@ class ScreenGrab:
             install_bounded_recovery(self.camera, stop_event)
             self.capture_method = self.camera.grab
         else:
-            if GENERAL.compositor == "x11":
-                import mss
+            if GENERAL.platform == "Darwin" or GENERAL.compositor == "x11":
+                try:
+                    import mss
+                except ImportError as exc:
+                    raise ScreenCaptureDependencyError(MISSING_X11_CAPTURE_MESSAGE) from exc
 
+                if GENERAL.platform == "Darwin":
+                    _require_macos_screen_access()
                 self.camera = mss.mss()
 
                 # mss.monitors[0] is the virtual bounding box; [1..n] are real monitors
@@ -402,7 +432,7 @@ class ScreenGrab:
 
         array = np.asarray(screen)
         if array.ndim == 3 and array.shape[2] == 4 and (
-            GENERAL.platform == "Windows" or GENERAL.compositor == "x11"
+            GENERAL.platform in ("Windows", "Darwin") or GENERAL.compositor == "x11"
         ):
             return array, "BGRA"
         if array.ndim == 3 and array.shape[2] == 4:
