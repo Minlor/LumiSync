@@ -14,6 +14,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+# Some modules configure logging at import time, before the example profile exists.
+os.environ["LUMISYNC_TESTING"] = "1"
 
 from PySide6.QtCore import QSettings  # noqa: E402
 from PySide6.QtGui import QFont, QFontDatabase  # noqa: E402
@@ -68,7 +70,12 @@ def main():
         scope.callback(os.chdir, previous)
         os.chdir(temporary)
         Path("settings.json").write_text('{"devices":[],"groups":[]}', encoding="utf-8")
-        scope.enter_context(patch.dict(os.environ, {"LOCALAPPDATA": temporary, "XDG_CONFIG_HOME": temporary}))
+        scope.enter_context(patch.dict(os.environ, {
+            "LOCALAPPDATA": temporary,
+            "XDG_CONFIG_HOME": temporary,
+            "LUMISYNC_SETTINGS_INI": str(Path(temporary) / "LumiSync.ini"),
+            "LUMISYNC_SETTINGS_FILE": str(Path(temporary) / "settings.json"),
+        }))
         QSettings.setDefaultFormat(QSettings.Format.IniFormat)
         for settings_scope in (QSettings.Scope.UserScope, QSettings.Scope.SystemScope):
             QSettings.setPath(QSettings.Format.IniFormat, settings_scope, temporary)
@@ -109,10 +116,16 @@ def main():
                 "brightness": 80, "color": color, "last_seen": time.time(),
             }
         controller.devices_discovered.emit(controller.devices)
+        # One strip leaves room for the complete palette and its band labels.
+        music = window.music_sync_view
+        music.music_chips.set_devices(controller.devices[:1])
         for key in ("monitor", "music"):
             strip = getattr(getattr(window, key + "_sync_view"), key + "_chips")
             if strip._target_buttons and not strip.selected_devices():
                 strip._target_buttons[0].click()
+        music.music_reaction_buttons["band_split"].click()
+        palette = music.music_palette_combo
+        palette.setCurrentIndex(palette.findData("custom"))
         window.show()
 
         def save(widget, name):
@@ -124,6 +137,8 @@ def main():
         try:
             for key, name in (("devices", "devices"), ("monitor", "monitor-sync"), ("music", "music-sync")):
                 window.nav_shell.set_current_by_key(key)
+                if key == "music":
+                    window.resize(1297, 864)
                 save(window, name)
             # Narrow enough for a 2x2 grid, so the PC cards show full names.
             window.resize(1180, 792)

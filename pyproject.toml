@@ -24,7 +24,6 @@ dependencies = [
   "dxcam>=0.3.0; sys_platform == 'win32'",
   "numpy>=2.2.4",
   "packaging>=24.0",
-  "pillow>=13.0.0",
   "soundcard>=0.4.5",
   "webcolors>=24.11.1",
   # The app only imports QtCore/QtGui/QtWidgets/QtNetwork/QtSvg, all of which

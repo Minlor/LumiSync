@@ -3,6 +3,7 @@ Sync controller for the LumiSync GUI.
 This module handles synchronization functionality with PySide6 signals.
 """
 
+import json
 import sys
 import threading
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
@@ -109,8 +110,8 @@ def sample_region_color(
     return screen.getpixel(point)
 
 
-def windows_display_device(screen: Any) -> str:
-    """Return the GDI device name (``\\\\.\\DISPLAYn``) showing a QScreen, or "".
+def _windows_monitor_info(screen: Any) -> tuple[str, tuple[int, int]] | None:
+    """Return the GDI device name and native pixel dimensions for a QScreen.
 
     Qt 6 names Windows screens after the monitor model ("Odyssey G5"), while
     dxcam knows outputs only by their GDI device name. Qt keeps a screen's
@@ -118,7 +119,7 @@ def windows_display_device(screen: Any) -> str:
     centre identifies it.
     """
     if sys.platform != "win32":
-        return ""
+        return None
     import ctypes
     from ctypes import wintypes
 
@@ -144,14 +145,33 @@ def windows_display_device(screen: Any) -> str:
         user32.GetMonitorInfoW.restype = wintypes.BOOL
         monitor_handle = user32.MonitorFromPoint(wintypes.POINT(x, y), 0)  # MONITOR_DEFAULTTONULL
         if not monitor_handle:
-            return ""
+            return None
         info = MONITORINFOEXW()
         info.cbSize = ctypes.sizeof(MONITORINFOEXW)
         if not user32.GetMonitorInfoW(monitor_handle, ctypes.byref(info)):
-            return ""
-        return str(info.szDevice or "")
+            return None
+        rect = info.rcMonitor
+        return str(info.szDevice or ""), (rect.right - rect.left, rect.bottom - rect.top)
     except Exception:
-        return ""
+        return None
+
+
+def windows_display_device(screen: Any) -> str:
+    """Return the GDI device name used by dxcam, or an empty string."""
+    info = _windows_monitor_info(screen)
+    return info[0] if info else ""
+
+
+def display_pixel_size(screen: Any) -> tuple[int, int]:
+    """Use the native Windows rectangle to avoid rounding a scaled size twice."""
+    geo = screen.geometry()
+    if sys.platform != "win32":
+        return geo.width(), geo.height()
+    info = _windows_monitor_info(screen)
+    if info:
+        return info[1]
+    ratio = float(screen.devicePixelRatio() or 1.0)
+    return round(geo.width() * ratio), round(geo.height() * ratio)
 
 
 def screen_name_for_index(display_index: int) -> str:
@@ -490,6 +510,23 @@ class SyncController(QObject):
     def get_music_palette(self) -> str:
         return str(self.sync_settings.music_palette)
 
+    def get_music_palette_colors(self) -> tuple[audio.RGB, ...]:
+        return self.sync_settings.music_palette_colors(self.get_music_palette()) or ()
+
+    def set_music_palette_color(self, index: int, color: audio.RGB) -> None:
+        """Replace one swatch without changing the other palette's colours."""
+        colors = self.get_music_palette_colors()
+        if not 0 <= index < len(colors):
+            return
+        if len(colors) == 1:
+            name = "music_solid_color"
+            self.sync_settings.music_solid_color = color
+        else:
+            name = "music_custom_colors"
+            self.sync_settings.music_custom_colors = colors[:index] + (color,) + colors[index + 1:]
+        self._settings.setValue(SYNC_SETTINGS_KEYS[name], json.dumps(getattr(self.sync_settings, name)))
+        self._schedule_sync_persist()
+
     def set_music_reaction(self, reaction: str) -> None:
         """Apply and persist how music colors move across LED zones."""
         reaction = str(reaction)
@@ -566,7 +603,7 @@ class SyncController(QObject):
             self.status_updated.emit(
                 "Stopping the current sync before starting the new one…"
             )
-            self.stop_sync(announce=False)
+            self._request_stop(announce=False)
             return
 
         worker_cls = MonitorSyncWorker if mode == "monitor" else MusicSyncWorker
@@ -712,6 +749,11 @@ class SyncController(QObject):
         self._finalize_sync_thread(thread, announce=self._stop_announce)
 
     def stop_sync(self, announce: bool = True):
+        """An explicit stop (including opening LED layout) cancels a queued switch."""
+        self._pending_start = None
+        self._request_stop(announce)
+
+    def _request_stop(self, announce: bool):
         """Request a stop and return immediately.
 
         The worker keeps owning its QThread and sockets until it really exits;

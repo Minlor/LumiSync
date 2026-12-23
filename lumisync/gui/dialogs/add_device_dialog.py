@@ -239,7 +239,11 @@ class AddDeviceDialog(QDialog):
         descriptions = {
             "ble": "Enter the Bluetooth address printed by or reported for your matrix panel.",
             "tuya": "Enter the local connection details for your LSC or Tuya light.",
-            "lan": "Enter the light's local IP address. The name, MAC address, and port are optional.",
+            "lan": (
+                "Enable LAN Control in Govee Home and enter the light's local IP address. "
+                "Use the model number as the device name for automatic sync settings. "
+                "Changing the port cannot enable LAN Control."
+            ),
         }
         self.description_label.setText(descriptions[kind])
 

@@ -21,15 +21,36 @@ test("builds the LumiSync product page as static HTML", async () => {
   assert.match(html, /<table class="deviceTable">/);
   assert.doesNotMatch(html, /No account · No cloud required|Single-file installer/);
   assert.match(html, /Different brands\./);
-  assert.match(html, /LumiSync-Setup\.exe/);
   assert.doesNotMatch(html, /LumiSync\.exe/);
-  assert.match(html, /LumiSync-x86_64\.AppImage/);
-  assert.ok(html.includes(`New in ${releaseLine(version)}: PC lighting`), `release note names ${releaseLine(version)}`);
   assert.match(html, /<meta name="description" content="[^"]*plus PC lighting/);
   assert.match(html, /plus PC lighting \(Gigabyte, Logitech, Lorgar, ASUS laptops\)/);
   assert.match(html, /\/images\/pc-lighting\.png/);
   assert.match(html, /https:\/\/lumisync\.minlor\.net\/og\.jpg/);
   assert.doesNotMatch(html, /codex-preview|chatgpt\.site|react-loading-skeleton/i);
+});
+
+test("links release highlights and platform downloads to the latest release", async () => {
+  const html = await readDist("index.html");
+  const latest = "https://github.com/Minlor/LumiSync/releases/latest";
+  const headline = `<a href="${latest}">New in ${releaseLine(version)} — Custom music palettes`;
+  assert.ok(html.includes(headline), "release announcement links to the current release notes");
+  for (const asset of ["LumiSync-Setup.exe", "LumiSync-x86_64.AppImage"]) {
+    assert.ok(html.includes(`href="${latest}/download/${asset}"`), `links to ${asset}`);
+  }
+  assert.match(html, /experimental on Wayland/);
+  assert.match(html, /macOS screen capture is experimental and unverified/);
+  assert.match(html, /no prebuilt Mac app/);
+});
+
+test("explains the new music palettes, LED layout and Govee sync options", async () => {
+  const html = await readDist("index.html");
+  assert.match(html, /Custom Palette[^<]*bass, mids and treble/);
+  assert.match(html, /Single Colour/);
+  assert.match(html, /Band Split/);
+  assert.match(html, /zone keeps its test colour/);
+  assert.match(html, /Govee H7020[^<]*one colour[^<]*experimental per-bulb mode/);
+  assert.match(html, /Sync help/);
+  assert.match(html, /Boost colour/);
 });
 
 test("ships the existing Cloudflare Pages target and branded assets", async () => {

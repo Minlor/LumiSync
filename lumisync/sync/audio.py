@@ -30,10 +30,16 @@ RGB = Tuple[int, int, int]
 PALETTE_RGB = "rgb"
 PALETTE_AUTO = "auto"
 PALETTE_ALBUM_ART = "album_art"
+PALETTE_SOLID = "solid"
+PALETTE_CUSTOM = "custom"
+DEFAULT_SOLID_COLOR: RGB = (255, 48, 112)
+DEFAULT_CUSTOM_COLORS: tuple[RGB, ...] = ((255, 48, 112), (148, 72, 255), (0, 214, 234))
 PALETTES = (
     "rgb",
     "auto",
     "album_art",
+    PALETTE_SOLID,
+    PALETTE_CUSTOM,
     "rainbow",
     "aurora",
     "sunset",
@@ -51,6 +57,8 @@ PALETTE_LABELS = {
     "rgb": "Classic RGB",
     "auto": "Auto Mix",
     "album_art": "Current Artwork",
+    PALETTE_SOLID: "Single Colour",
+    PALETTE_CUSTOM: "Custom Palette",
     "rainbow": "Rainbow Cycle",
     "aurora": "Aurora",
     "sunset": "Electric Sunset",
@@ -67,6 +75,8 @@ PALETTE_DESCRIPTIONS = {
     "rgb": "Bass, mids, and treble map directly to red, green, and blue.",
     "auto": "Chooses and rotates rich color families from the live spectrum.",
     "album_art": "Uses current track artwork when available, then falls back to Auto Mix.",
+    PALETTE_SOLID: "Choose one colour and let the music control its brightness.",
+    PALETTE_CUSTOM: "Choose colours for bass, mids and treble. Band Split shows them separately.",
     "rainbow": "Continuously rotates through the spectrum; louder audio moves faster.",
     "aurora": "Emerald, cyan, violet, and rose move with the music's pitch.",
     "sunset": "Deep magenta rises through orange into warm gold.",
@@ -267,6 +277,11 @@ def bands_to_color(
 
     # Spectral centroid in [0, 1]: weight mid at 0.5 and treble at 1.0.
     centroid = float((bands[1] * 0.5 + bands[2] * 1.0) / total)
+
+    if palette == PALETTE_SOLID:
+        return _gradient_color(palette_colors or (DEFAULT_SOLID_COLOR,), 0.0, level)
+    if palette == PALETTE_CUSTOM:
+        return _gradient_color(palette_colors or DEFAULT_CUSTOM_COLORS, centroid, level)
 
     if palette in ("spectrum", "warm", "cool"):
         if palette == "spectrum":

@@ -134,6 +134,42 @@ class LatestFrameTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_launcher_waits_for_stderr_without_blocking_the_capture_loop(self):
+        reader = wc.GstLaunchReader(7, STREAM, 45)
+        reader._ended_at = 1.0
+        with patch.object(wc.time, "monotonic", return_value=1.01):
+            self.assertIsNone(reader.error())
+            reader._process = SimpleNamespace(stderr=[b"pipewiresrc: target not found\n", b"pipeline failed\n"])
+            reader._read_errors()
+            self.assertIn("target not found", reader.error())
+        reader._stderr_done.clear()
+        with patch.object(wc.time, "monotonic", return_value=1.5):
+            self.assertTrue(reader.error(), "a stuck stderr pipe must not hide the failure")
+
+    def test_remote_is_closed_if_reader_construction_fails(self):
+        with patch.object(wc.os, "close") as close:
+            with self.assertRaisesRegex(RuntimeError, "could not load Gst"):
+                wc._start_reader(FakePortal(), Mock(side_effect=RuntimeError("could not load Gst")), STREAM, 45)
+            close.assert_called_once_with(101)
+
+    def test_failed_playing_state_surfaces_the_bus_error_and_releases_the_remote(self):
+        reader = wc.GstAppSinkReader.__new__(wc.GstAppSinkReader)
+        reader._gst = Mock()
+        reader._gst.MessageType = SimpleNamespace(ERROR=1, EOS=2)
+        reader._fd = 101
+        reader._description = "fake stream"
+        reader._error = None
+        pipeline = reader._gst.parse_launch.return_value
+        pipeline.set_state.return_value = reader._gst.StateChangeReturn.FAILURE
+        pipeline.get_bus.return_value.pop_filtered.return_value = SimpleNamespace(
+            type=1, parse_error=lambda: (SimpleNamespace(message="Internal data stream error"), "target not found")
+        )
+        with patch.object(wc.os, "close") as close:
+            with self.assertRaisesRegex(RuntimeError, "target not found"):
+                wc._start_reader(FakePortal(), Mock(return_value=reader), STREAM, 45)
+            close.assert_called_once_with(101)
+        pipeline.set_state.assert_called_with(reader._gst.State.NULL)
+
     def test_frame_size_keeps_aspect_and_alignment(self):
         self.assertEqual(wc.frame_size(STREAM), (320, 180))
         self.assertEqual(wc.frame_size(wc.PortalStream(1, 3440, 1440)), (320, 134))
@@ -190,6 +226,26 @@ class ServiceTests(unittest.TestCase):
         handle = service.acquire()
         self.assertEqual(service.state, wc.RUNNING)
         self.assertIsNone(handle.grab())
+
+    def test_silent_reader_times_out_only_while_waiting_for_its_first_frame(self):
+        service, portal, store = make_service(store=MemoryTokenStore("saved"))
+        with patch.object(wc.time, "monotonic", return_value=1.0) as clock:
+            handle = service.acquire()
+            self.assertIsNone(handle.grab())
+            clock.return_value += wc.FIRST_FRAME_TIMEOUT
+            with self.assertLogs(wc.__name__, level="WARNING"), self.assertRaises(wc.ScreenSharingDenied):
+                handle.grab()
+            self.assertEqual(service.message, wc.NO_FRAMES_MESSAGE)
+            self.assertIsNone(store.token)
+            self.assertEqual(portal.started_with, ["saved"])
+            handle.close()
+            second = service.acquire()
+            FakeReader.instances[-1].slot.put(frame(10))
+            self.assertIsNotNone(second.grab())
+            clock.return_value += wc.FIRST_FRAME_TIMEOUT * 2
+            self.assertIsNone(second.grab(), "a still screen can be unchanged indefinitely")
+            self.assertEqual(service.state, wc.RUNNING)
+            second.close()
 
     def test_newest_frame_wins_between_sync_ticks(self):
         service, _portal, _store = make_service()
@@ -266,15 +322,93 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(store.token)
 
     def test_ended_stream_stops_sync_instead_of_reopening_the_dialog(self):
-        service, portal, _store = make_service()
+        service, portal, store = make_service()
         handle = service.acquire()
+        FakeReader.instances[-1].slot.put(frame(7))
+        self.assertIsNotNone(handle.grab())
         FakeReader.instances[-1].problem = "the screen stream ended"
-        with self.assertRaises(wc.ScreenSharingDenied) as caught:
+        with self.assertLogs(wc.__name__, level="WARNING"), self.assertRaises(wc.ScreenSharingDenied) as caught:
             handle.grab()
         self.assertEqual(str(caught.exception), wc.STOPPED_MESSAGE)
+        self.assertEqual(store.token, "token-2", "a working choice should still be remembered")
         self.assertEqual(service.state, wc.FAILED)
         self.assertTrue(FakeReader.instances[-1].stopped)
         self.assertEqual(portal.closed, 1)
+
+    def test_immediate_failure_forgets_the_choice_and_waits_for_explicit_start(self):
+        service, portal, store = make_service(store=MemoryTokenStore("saved"))
+        handle = service.acquire()
+        reader = FakeReader.instances[-1]
+        reader.problem = (
+            "\x1b[31mPipeWire target missing\x1b[0m\n/home/example/plugin restore_token=private "
+            + "x" * 1000
+        )
+        with self.assertLogs(wc.__name__, level="WARNING") as logs:
+            for _ in range(2):
+                with self.assertRaises(wc.ScreenSharingDenied) as caught:
+                    handle.grab()
+                self.assertEqual(str(caught.exception), wc.NO_FRAMES_MESSAGE)
+        self.assertEqual(len(logs.output), 1)
+        log = logs.output[0]
+        self.assertIn("PipeWire target missing", log)
+        self.assertLess(len(log), 450)
+        for value in ("\n", "\x1b", "private", "example"):
+            self.assertNotIn(value, log)
+        self.assertIsNone(store.token)
+        self.assertTrue(reader.stopped)
+        self.assertEqual(portal.closed, 1)
+        self.assertEqual(portal.started_with, ["saved"])
+        handle.close()
+
+        second = service.acquire()
+        self.assertEqual(portal.started_with, ["saved", None])
+        FakeReader.instances[-1].slot.put(frame(33))
+        self.assertEqual(int(second.grab()[0, 0, 0]), 33)
+        self.assertEqual(store.token, "token-2")
+
+    def test_failed_reader_start_cleans_up_on_initial_share_and_reopen(self):
+        for reopen in (False, True):
+            with self.subTest(reopen=reopen):
+                service, portal, store = make_service(store=MemoryTokenStore("saved"))
+                if reopen:
+                    first = service.acquire()
+                    FakeReader.instances[-1].slot.put(frame(55))
+                    self.assertIsNotNone(first.grab())
+                    first.close()
+                with (
+                    patch.object(FakeReader, "start", side_effect=RuntimeError("pipeline failed")),
+                    self.assertLogs(wc.__name__, level="WARNING") as logs,
+                ):
+                    handle = service.acquire()
+                self.assertIn("pipeline failed", logs.output[0])
+                self.assertEqual(service.state, wc.FAILED)
+                self.assertIsNone(store.token)
+                self.assertTrue(FakeReader.instances[-1].stopped)
+                self.assertEqual(portal.closed, 1)
+                with self.assertRaises(wc.ScreenSharingDenied) as caught:
+                    handle.grab()
+                self.assertEqual(str(caught.exception), wc.NO_FRAMES_MESSAGE)
+                self.assertEqual(portal.started_with, ["saved"])
+
+    def test_reader_exception_during_reopen_stops_without_a_retry_loop(self):
+        service, portal, store = make_service()
+        first = service.acquire()
+        FakeReader.instances[-1].slot.put(frame(4))
+        self.assertIsNotNone(first.grab())
+        first.close()
+        handle = service.acquire()
+        reader = FakeReader.instances[-1]
+        with (
+            patch.object(reader, "latest", side_effect=ValueError("bad sample")),
+            patch.object(wc, "get_logger", side_effect=OSError("logs unavailable")),
+            self.assertRaises(wc.ScreenSharingDenied) as caught,
+        ):
+            handle.grab()
+        self.assertEqual(str(caught.exception), wc.NO_FRAMES_MESSAGE)
+        self.assertIsNone(store.token)
+        self.assertTrue(reader.stopped)
+        self.assertEqual(portal.closed, 1)
+        self.assertEqual(portal.started_with, [None])
 
     def test_missing_gstreamer_is_reported_through_the_share(self):
         service = wc.WaylandScreenCast(
@@ -503,6 +637,26 @@ class BackendSelectionTests(unittest.TestCase):
 
 class SessionTests(unittest.TestCase):
     """A refused share ends Monitor sync once, with its own plain message."""
+
+    def test_a_slow_picker_never_restarts_the_capture_or_warns_about_display_settings(self):
+        stop = threading.Event()
+        statuses = []
+        session = sync_session.SyncSession("monitor", [], SyncSettings(), stop_event=stop, on_status=statuses.append)
+        handle = wc.CaptureHandle(Mock())
+        grab = SimpleNamespace(camera=handle, capture_frame=lambda: (None, "RGB"), close=handle.close)
+        with (
+            patch.object(monitor, "ScreenGrab", return_value=grab) as create,
+            patch.object(sync_session.time, "monotonic", return_value=0.0) as clock,
+        ):
+            def advance(_seconds):
+                clock.return_value += 5.0
+                if clock.return_value > 30.0:
+                    stop.set()
+
+            session._wait = advance
+            session._run_monitor()
+        create.assert_called_once()
+        self.assertFalse(any("display selected" in text for text in statuses))
 
     def test_denied_share_stops_monitor_sync_with_a_plain_message(self):
         attempts = []

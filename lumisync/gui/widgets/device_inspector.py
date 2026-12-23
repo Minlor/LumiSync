@@ -5,9 +5,11 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 from PySide6.QtCore import QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (
     QColorDialog,
+    QDialog,
+    QDialogButtonBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -29,14 +31,18 @@ from ...drivers.govee_lan import (
     govee_stream_mode,
 )
 from ...drivers.registry import capabilities_for_device, is_cloud, is_govee_lan, lighting_options
+from ...groups import device_key
+from ...sync.processing import apply_brightness_boost
 from ..resources.icons import IconKey, tinted_icon, tinted_pixmap
 from ..theme import TOKENS, qcolor
 from ..utils.animations import StatusDot
+from ..utils.device_diagnostics import SyncHelp, sync_help
 from ..utils.device_identity import device_identity
 from .color_flyout import (
     ColorSwatchButton,
     SwatchChoice,
     SwatchRow,
+    hex_name,
     preset_choices,
     recent_choices,
     remember_recent_color,
@@ -90,6 +96,69 @@ def _divider() -> QWidget:
     return line
 
 
+def _boosted_color(color: QColor, percent: int) -> QColor:
+    rgb = (color.red(), color.green(), color.blue())
+    return QColor(*apply_brightness_boost([rgb], percent / 100.0)[0])
+
+
+class _ColourBoostDialog(QDialog):
+    """Preview a single colour adjustment, always from the opening RGB value."""
+
+    def __init__(self, original: QColor, parent: QWidget):
+        super().__init__(parent)
+        self.original = original
+        self.setWindowTitle("Boost colour")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setMinimumWidth(390)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 16)
+        layout.setSpacing(12)
+        hint = QLabel(
+            "Brighten the midtones of this colour once, within the usual RGB range. "
+            "The device brightness setting stays the same."
+        )
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        previews = QHBoxLayout()
+        self.after = ColorSwatchButton(original, diameter=30)
+        self.after_label = QLabel()
+        for swatch, label in (
+            (ColorSwatchButton(original, diameter=30), QLabel(f"Before\n{hex_name(original)}")),
+            (self.after, self.after_label),
+        ):
+            swatch.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            swatch.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            swatch.setCursor(Qt.CursorShape.ArrowCursor)
+            previews.addWidget(swatch)
+            previews.addWidget(label, 1)
+        layout.addLayout(previews)
+        adjustment = QHBoxLayout()
+        self.slider = ProductSlider()
+        self.slider.setAccessibleName("Colour boost percentage")
+        self.slider.setRange(100, 150)
+        self.slider.setValue(125)
+        self.value_label = QLabel()
+        adjustment.addWidget(self.slider, 1)
+        adjustment.addWidget(self.value_label)
+        layout.addLayout(adjustment)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.apply_button = buttons.addButton(QDialogButtonBox.StandardButton.Apply)
+        self.apply_button.setObjectName("Primary")
+        self.apply_button.clicked.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.slider.valueChanged.connect(self._preview)
+        self._preview(self.slider.value())
+
+    def _preview(self, percent: int) -> None:
+        self.result_color = _boosted_color(self.original, percent)
+        self.value_label.setText(f"{percent}%")
+        self.after.set_color(self.result_color)
+        self.after_label.setText(f"After\n{hex_name(self.result_color)}")
+        self.apply_button.setEnabled(self.result_color != self.original)
+
+
 class DeviceInspector(QFrame):
     """Progressively reveals controls for one selected device."""
 
@@ -127,6 +196,7 @@ class DeviceInspector(QFrame):
         self._ct_min = 2000
         self._ct_max = 9000
         self._cap = capabilities_for_device({})
+        self._sync_help: Optional[SyncHelp] = None
         self._meters: tuple = ()
         self.status = describe_device_status({})
 
@@ -267,6 +337,10 @@ class DeviceInspector(QFrame):
         color_copy.addWidget(self.color_hint)
         color_row.addLayout(color_copy, 1)
 
+        self.boost_color_button = QPushButton("Boost colour…")
+        self.boost_color_button.setProperty("role", "ghost")
+        self.boost_color_button.clicked.connect(self._boost_color)
+        color_row.addWidget(self.boost_color_button)
         self.color_button = ColorSwatchButton(None, self, diameter=30)
         self.color_button.setObjectName("InspectorColorSwatch")
         self.color_button.setAccessibleName("Choose any colour")
@@ -370,6 +444,11 @@ class DeviceInspector(QFrame):
         self.stream_mode_combo.setToolTip(STREAM_MODE_TIP)
         self.stream_mode_combo.currentIndexChanged.connect(self._stream_mode_selected)
         detail_layout.addWidget(self.stream_mode_combo)
+        self.sync_help_button = QPushButton("Sync help")
+        self.sync_help_button.setToolTip("Check your sync settings and copy a summary for a bug report")
+        self.sync_help_button.clicked.connect(self._show_sync_help)
+        self.sync_help_button.hide()
+        detail_layout.addWidget(self.sync_help_button)
         self.panel_tools_button = QPushButton("Panel tools")
         self.panel_tools_button.clicked.connect(lambda: self.panel_tools_requested.emit(self._index))
         detail_layout.addWidget(self.panel_tools_button)
@@ -929,6 +1008,9 @@ class DeviceInspector(QFrame):
         self.connection_combo.blockSignals(blocked)
         self.connection_combo.setVisible(self.connection_combo.count() > 1)
         self._show_stream_modes(device, cap.supports_color)
+        self._sync_help = sync_help(device, cap, local_available=self.connection_combo.count() > 1)
+        self.sync_help_button.setVisible(self._sync_help is not None)
+        self.boost_color_button.setVisible(self._sync_help is not None)
         # A reused inspector must not display the previous device's values.
         self.brightness_value.setText(UNKNOWN_VALUE)
         self.temperature_value.setText(UNKNOWN_VALUE)
@@ -944,8 +1026,10 @@ class DeviceInspector(QFrame):
         self._available_height = height
         compact = height < 720
         inset = 12 if compact else 18
-        self.layout().setContentsMargins(inset, inset, inset, inset)
-        self.layout().setSpacing(10 if compact else 14)
+        layout = self.layout()
+        if layout is not None:
+            layout.setContentsMargins(inset, inset, inset, inset)
+            layout.setSpacing(10 if compact else 14)
         self.energy.set_available_size(max(0, min(width, self.maximumWidth()) - inset * 2), height)
 
     def _connection_selected(self, _index: int) -> None:
@@ -975,6 +1059,47 @@ class DeviceInspector(QFrame):
         mode = self.stream_mode_combo.currentData()
         if self._index >= 0 and mode:
             self.stream_mode_changed.emit(self._index, str(mode))
+
+    def _show_sync_help(self) -> None:
+        help_info = self._sync_help
+        if help_info is None:
+            return
+        dialog = QDialog(self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.setWindowTitle("Sync help")
+        dialog.setMinimumWidth(440)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 20, 20, 16)
+        layout.setSpacing(12)
+        title = QLabel("Check this light")
+        title.setProperty("role", "title")
+        layout.addWidget(title)
+        for number, step in enumerate(help_info.steps, 1):
+            label = QLabel(f"{number}. {step}")
+            label.setWordWrap(True)
+            layout.addWidget(label)
+        report = _section()
+        report_layout = QVBoxLayout(report)
+        caption = QLabel("Details to copy for a bug report")
+        caption.setProperty("role", "subtle")
+        report_layout.addWidget(caption)
+        summary = QLabel(help_info.summary)
+        summary.setTextFormat(Qt.TextFormat.PlainText)
+        summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        report_layout.addWidget(summary)
+        layout.addWidget(report)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        copy = buttons.addButton("Copy details", QDialogButtonBox.ButtonRole.ActionRole)
+        copy.setAutoDefault(False)
+
+        def copy_details() -> None:
+            QGuiApplication.clipboard().setText(help_info.summary)
+            copy.setText("Copied")
+
+        copy.clicked.connect(copy_details)
+        layout.addWidget(buttons)
+        dialog.open()
 
     def set_state(self, state: Dict[str, Any]) -> None:
         if not state:
@@ -1050,6 +1175,15 @@ class DeviceInspector(QFrame):
     def _show_color(self, color: Optional[QColor], kelvin: Optional[int]) -> None:
         self._current_color = QColor(color) if color is not None else None
         self._current_kelvin = kelvin
+        can_boost = (
+            self._sync_help is not None and color is not None and not kelvin
+            and _boosted_color(color, 150) != color
+        )
+        self.boost_color_button.setEnabled(can_boost)
+        self.boost_color_button.setToolTip(
+            "Preview a brighter version of this colour" if can_boost else
+            "Choose an RGB colour with room to brighten. Black and full-intensity colours stay unchanged."
+        )
         for swatch in (self.color_button, self.status_swatch):
             swatch.set_color(self._current_color, kelvin)
         description = swatch_tooltip(self._current_color, kelvin, action="")
@@ -1063,6 +1197,25 @@ class DeviceInspector(QFrame):
     def _refresh_presets(self) -> None:
         white = white_range(self._cap) if self._cap.supports_white else None
         self.color_presets.set_choices([*preset_choices(white), *recent_choices()], self._current_color)
+
+    def _boost_color(self) -> None:
+        original = self.current_color()
+        if self._index < 0 or original is None or not self.boost_color_button.isEnabled():
+            return
+        key = device_key(self._device)
+        dialog = _ColourBoostDialog(original, self)
+
+        def apply() -> None:
+            # Discovery can replace or reorder devices while the dialog is open.
+            if (not self.isVisible() or not key or key != device_key(self._device)
+                    or not self.boost_color_button.isEnabled() or self.current_color() != original
+                    or dialog.result_color == original):
+                return
+            self._show_color(dialog.result_color, None)
+            self.color_picked.emit(self._index, dialog.result_color)
+
+        dialog.accepted.connect(apply)
+        dialog.open()
 
     def _choose_preset(self, choice: SwatchChoice) -> None:
         if self._index < 0 or not self._cap.supports_color:

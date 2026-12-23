@@ -299,14 +299,6 @@ class CaptureRecoveryTests(unittest.TestCase):
 
 
 class StreamKeepaliveTests(unittest.TestCase):
-    def session_with(self, adapter):
-        session = sync_session.SyncSession("monitor", [{"mac": "AA"}], SyncSettings())
-        session.adapters = {"strip": adapter}
-        session.senders = {"strip": InlineSender(adapter.set_segments)}
-        session._keys = [(session.devices[0], "strip")]
-        session._last_keepalive_at["strip"] = 0.0
-        return session
-
     def test_base_adapter_keepalive_is_a_no_op(self):
         class Minimal(TransportAdapter):
             capabilities = DeviceCapabilities()
@@ -325,57 +317,82 @@ class StreamKeepaliveTests(unittest.TestCase):
 
         self.assertIsNone(Minimal({}).keep_stream_alive())
 
-    def test_stream_is_rearmed_every_ten_seconds(self):
-        adapter = RecordingAdapter()
-        session = self.session_with(adapter)
+    def test_continuous_govee_frames_never_reenable_mode(self):
+        from lumisync.drivers.govee_lan import GoveeLanAdapter
+        from tests.test_govee_stream_modes import FakeSocket, razer_blobs
 
-        for now in (1.0, 5.0, 9.9):
-            session._keep_streams_alive(now)
-        self.assertEqual(adapter.keepalives, 0)
-        session._keep_streams_alive(10.0)
-        self.assertEqual(adapter.keepalives, 1)
-        session._keep_streams_alive(15.0)
-        self.assertEqual(adapter.keepalives, 1)
-        session._keep_streams_alive(20.5)
-        self.assertEqual(adapter.keepalives, 2)
+        for model in ("H619B", "H619Z"):
+            with self.subTest(model=model), patch.object(sync_session.time, "monotonic", return_value=0) as clock:
+                socket = FakeSocket()
+                device = {"model": model, "ip": "192.0.2.1"}
+                adapter = GoveeLanAdapter(device, socket)
+                write = sync_session._stream_writer(adapter)
+                for tick in range(61):  # static screen heartbeat through 30s
+                    clock.return_value = tick / 2
+                    write([(20, 40, 60)])
+                blobs = razer_blobs(socket, device["ip"])
+                self.assertEqual([blob[3] for blob in blobs], [0xB0] * 61)
+                clock.return_value = 34
+                write([(10, 15, 20)])
+                self.assertEqual([b[3] for b in razer_blobs(socket, device["ip"])[-2:]], [0xB1, 0xB0])
 
     def test_stream_is_rearmed_before_the_first_frame_after_a_pause(self):
         adapter = RecordingAdapter()
-        session = self.session_with(adapter)
-
-        session._submit("strip", [(1, 2, 3)], 1.0)
-        session._submit("strip", [(1, 2, 3)], 2.5)
-        self.assertEqual(adapter.keepalives, 0)
-        session._submit("strip", [(1, 2, 3)], 6.0)  # 3.5 s without a frame
-        self.assertEqual(adapter.keepalives, 1)
+        with patch.object(sync_session.time, "monotonic", side_effect=[0, 5, 6.5, 10]):
+            write = sync_session._stream_writer(adapter)
+            write([(1, 2, 3)])  # delayed first frame after the portal picker
+            write([(1, 2, 3)])
+            self.assertEqual(adapter.keepalives, 1)
+            write([(1, 2, 3)])  # 3.5 s without a frame
+        self.assertEqual(adapter.keepalives, 2)
         self.assertEqual(len(adapter.frames), 3)
 
-    def test_keepalive_failures_do_not_stop_the_stream(self):
+    def test_failed_writes_do_not_count_as_activity(self):
         adapter = RecordingAdapter()
-        adapter.keep_stream_alive = lambda: (_ for _ in ()).throw(OSError("unreachable"))
-        session = self.session_with(adapter)
+        with (
+            patch.object(sync_session.time, "monotonic", side_effect=[0, 1, 2, 3, 4]),
+            patch.object(adapter, "set_segments", side_effect=[None, OSError(), OSError(), None]),
+        ):
+            write = sync_session._stream_writer(adapter)
+            write([(1, 2, 3)])
+            for _ in range(2):
+                with self.assertRaises(OSError):
+                    write([(1, 2, 3)])
+            self.assertEqual(adapter.keepalives, 0)
+            write([(1, 2, 3)])
+        self.assertEqual(adapter.keepalives, 1)
 
-        session._keep_streams_alive(30.0)
-        session._submit("strip", [(1, 2, 3)], 31.0)
-        self.assertEqual(len(adapter.frames), 1)
+    def test_keepalive_failure_retries_without_flooding_or_stopping_frames(self):
+        adapter = RecordingAdapter()
+        with (
+            patch.object(sync_session.time, "monotonic", side_effect=[0, 3, 3.1, 4.9, 5.1, 6, 7, 8]),
+            patch.object(adapter, "keep_stream_alive", side_effect=[OSError("unreachable"), None]) as arm,
+        ):
+            write = sync_session._stream_writer(adapter)
+            for _ in range(7):
+                write([(1, 2, 3)])
+            self.assertEqual(arm.call_count, 2)
+        self.assertEqual(len(adapter.frames), 7)
 
-    def test_monitor_sync_rearms_streams_on_schedule(self):
+    def test_monitor_sync_keeps_static_screen_alive_with_colour_frames_only(self):
         stop = threading.Event()
-        adapter = RecordingAdapter(stop_event=stop, stop_after=8)
+        adapter = RecordingAdapter(stop_event=stop, stop_after=45)
         tick = {"now": 0.0}
 
         def monotonic():
-            tick["now"] += 1.0
+            tick["now"] += 0.05
             return tick["now"]
 
         run_monitor(
             [adapter],
             lambda **_kwargs: StillGrab(),
             stop=stop,
+            settings=SyncSettings(delta_threshold=2),
             extra_patches=[patch.object(sync_session.time, "monotonic", side_effect=monotonic)],
         )
 
-        self.assertGreaterEqual(adapter.keepalives, 1)
+        self.assertGreater(tick["now"], 20.0)
+        self.assertEqual(adapter.keepalives, 0)
 
 
 class MonitorPipelineTests(unittest.TestCase):

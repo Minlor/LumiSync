@@ -15,6 +15,7 @@ from ..app_settings import app_settings
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QColorDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -32,8 +33,9 @@ from ...config.options import GENERAL
 from ...drivers.registry import capabilities_for_device, is_cloud
 from ...sync import audio
 from ..controllers.device_controller import DeviceController
-from ..controllers.sync_controller import SyncController
+from ..controllers.sync_controller import SyncController, display_pixel_size
 from ..theme import qcolor
+from ..widgets.color_flyout import ColorSwatchButton, hex_name, remember_recent_color, swatch_tooltip
 from ..widgets.device_chip import DeviceChipStrip, device_id, light_icon
 from ..widgets.elided_label import ElidedLabel
 from ..widgets.fluent import FluentIcon, svg_pixmap
@@ -353,6 +355,7 @@ class ModesView(QWidget):
         self.mode = mode if mode in {"monitor", "music"} else None
 
         self._mapping_expanded = False
+        self._mapping_waiting_for_stop = False
         self._sync_was_running = False
         self._sync_mode_before: Optional[str] = None
         self._paused_devices: List[dict] = []
@@ -772,7 +775,29 @@ class ModesView(QWidget):
             current_palette,
             audio.PALETTE_DESCRIPTIONS[audio.PALETTE_RGB],
         )
-        palette_card = SettingsCard("palette.svg", "Palette", palette_text, self.music_palette_combo)
+        palette_controls = QWidget()
+        palette_layout = QVBoxLayout(palette_controls)
+        palette_layout.setContentsMargins(0, 0, 0, 0)
+        palette_layout.setSpacing(6)
+        palette_layout.addWidget(self.music_palette_combo)
+        self.music_swatches = QWidget()
+        swatches = QGridLayout(self.music_swatches)
+        swatches.setContentsMargins(0, 0, 0, 0)
+        swatches.setVerticalSpacing(1)
+        self.music_color_buttons: list[ColorSwatchButton] = []
+        self.music_color_labels: list[QLabel] = []
+        for index in range(3):
+            button = ColorSwatchButton(diameter=24)
+            button.clicked.connect(lambda _checked=False, i=index: self._pick_music_color(i))
+            label = QLabel()
+            label.setProperty("role", "subtle")
+            swatches.addWidget(button, 0, index, Qt.AlignmentFlag.AlignCenter)
+            swatches.addWidget(label, 1, index, Qt.AlignmentFlag.AlignCenter)
+            self.music_color_buttons.append(button)
+            self.music_color_labels.append(label)
+        palette_layout.addWidget(self.music_swatches)
+        self._refresh_music_colors(current_palette)
+        palette_card = SettingsCard("palette.svg", "Palette", palette_text, palette_controls)
         output.add_card(palette_card)
         self.music_palette_description = palette_card.description_label
         self.music_palette_combo.setToolTip(palette_text)
@@ -830,6 +855,7 @@ class ModesView(QWidget):
     def _connect_signals(self) -> None:
         self.controller.sync_started.connect(self._on_sync_state_changed)
         self.controller.sync_stopped.connect(self._on_sync_state_changed)
+        self.controller.sync_stopped.connect(self._start_pending_mapping_test)
         self.controller.brightness_changed.connect(self._on_brightness_changed)
         boost_signal = getattr(self.controller, "monitor_boost_changed", None)
         if boost_signal is not None:
@@ -901,11 +927,18 @@ class ModesView(QWidget):
         self._save_mode_devices(mode, ids)
         self._refresh_light_levels(mode)
         if mode == "monitor":
+            # Stop using the old selection before replacing it, even if the
+            # new strip has exactly the same number of LEDs.
+            testing = self._mapping_expanded and self.led_mapping_widget.is_testing()
+            if testing:
+                self.led_mapping_widget.stop_test_mode_if_active()
             if not ids and self._mapping_expanded:
                 self._sync_was_running = False
                 self._sync_mode_before = None
                 self._toggle_led_mapping()
             self._refresh_led_mapping_zone_count()
+            if testing and self._mapping_expanded:
+                self.led_mapping_widget.start_test_mode_if_not_active()
 
         current_mode = (
             self.controller.get_current_sync_mode()
@@ -1107,8 +1140,8 @@ class ModesView(QWidget):
         screens = list(QGuiApplication.screens())
         display_index = int(self.controller.get_monitor_display())
         if 0 <= display_index < len(screens):
-            geometry = screens[display_index].geometry()
-            return geometry.width() / max(1, geometry.height())
+            width, height = display_pixel_size(screens[display_index])
+            return width / max(1, height)
         return 16 / 9
 
     def _populate_displays(self) -> None:
@@ -1116,8 +1149,8 @@ class ModesView(QWidget):
         screens = list(QGuiApplication.screens())
         primary = QGuiApplication.primaryScreen()
         for i, screen in enumerate(screens):
-            geo = screen.geometry()
-            label = f"Display {i + 1} · {geo.width()}×{geo.height()}"
+            width, height = display_pixel_size(screen)
+            label = f"Display {i + 1} · {width}×{height}"
             if primary is not None and screen is primary:
                 label += " (primary)"
             self.display_combo.addItem(label, i)
@@ -1207,10 +1240,17 @@ class ModesView(QWidget):
                 self._sync_was_running = True
                 self._sync_mode_before = self.controller.get_current_sync_mode()
                 self._paused_devices = self.controller.get_selected_devices()
+                # stop_sync can return while the old worker still owns the
+                # lights. Its final mode-off and socket close would undo the
+                # test pattern. A synchronous stop can also signal immediately.
+                self._mapping_waiting_for_stop = True
+                self.led_mapping_widget.setEnabled(False)
                 self.controller.stop_sync()
-
-            self.led_mapping_widget.start_test_mode_if_not_active()
+            else:
+                self.led_mapping_widget.start_test_mode_if_not_active()
         else:
+            self._mapping_waiting_for_stop = False
+            self.led_mapping_widget.setEnabled(True)
             self.led_layout_expander.set_expanded(False)
 
             self.led_mapping_widget.stop_test_mode_if_active()
@@ -1347,6 +1387,32 @@ class ModesView(QWidget):
             self.music_palette_description.setText(description)
             self.music_palette_combo.setToolTip(description)
             self.music_palette_combo.setAccessibleDescription(description)
+            self._refresh_music_colors(palette)
+
+    def _refresh_music_colors(self, palette: str) -> None:
+        editable = palette in (audio.PALETTE_SOLID, audio.PALETTE_CUSTOM)
+        self.music_swatches.setVisible(editable)
+        if not editable:
+            return
+        colors = self.controller.get_music_palette_colors()
+        for i, (button, label) in enumerate(zip(self.music_color_buttons, self.music_color_labels)):
+            button.setVisible(i < len(colors))
+            label.setVisible(i < len(colors))
+            if i < len(colors):
+                color = QColor(*colors[i])
+                name = ("Bass", "Mids", "Treble")[i] if len(colors) == 3 else "Music"
+                label.setText(name if len(colors) == 3 else hex_name(color))
+                button.set_color(color)
+                button.setAccessibleName(f"{name} colour {hex_name(color)}")
+                button.setToolTip(swatch_tooltip(color))
+
+    def _pick_music_color(self, index: int) -> None:
+        button = self.music_color_buttons[index]
+        chosen = QColorDialog.getColor(button.color() or QColor("#FFFFFF"), self, "Choose music colour")
+        if chosen.isValid():
+            remember_recent_color(chosen)
+            self.controller.set_music_palette_color(index, (chosen.red(), chosen.green(), chosen.blue()))
+            self._refresh_music_colors(self.controller.get_music_palette())
 
     def _on_monitor_brightness(self, value: int) -> None:
         self.controller.set_monitor_brightness(value / 100.0)
@@ -1475,6 +1541,12 @@ class ModesView(QWidget):
             self.controller.stop_sync()
         else:
             self._start_music_sync()
+
+    def _start_pending_mapping_test(self) -> None:
+        if self._mapping_waiting_for_stop and self._mapping_expanded:
+            self._mapping_waiting_for_stop = False
+            self.led_mapping_widget.setEnabled(True)
+            self.led_mapping_widget.start_test_mode_if_not_active()
 
     def _stop_mapping_test_for_sync(self) -> None:
         """Release LED Mapping ownership before starting a live sync stream."""

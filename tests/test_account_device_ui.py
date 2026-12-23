@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QLocale, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QBoxLayout
+from qrcode import QRCode
 
 from lumisync.gui.dialogs.accounts_dialog import AccountsDialog, SignInFailure
 from lumisync.accounts.errors import AccountError
@@ -330,7 +331,19 @@ class AccountDeviceUiTests(unittest.TestCase):
             dialog.connect_button.click()
             action, completed = pending.pop()
             completed(action(), None)
-            self.assertFalse(dialog.qr_label.pixmap().isNull())
+            code = QRCode()
+            code.add_data(client.request_qr.return_value)
+            matrix = code.get_matrix()
+            rendered = dialog.qr_label.pixmap().toImage()
+            self.assertFalse(rendered.isNull())
+            self.assertEqual(rendered.width(), rendered.height())
+            self.assertLessEqual(rendered.width(), 230)
+            scale, remainder = divmod(rendered.width(), len(matrix))
+            self.assertEqual(remainder, 0)
+            for y, row in enumerate(matrix):
+                for x, dark in enumerate(row):
+                    pixel = rendered.pixelColor(x * scale, y * scale)
+                    self.assertEqual(pixel.name(), "#000000" if dark else "#ffffff")
             self.assertFalse(dialog.qr_confirm.isHidden())
             dialog.qr_confirm.click()
             action, completed = pending.pop()

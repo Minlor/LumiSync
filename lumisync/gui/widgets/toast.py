@@ -208,7 +208,6 @@ class Toast(QFrame):
 
     def set_message(self, message: str) -> None:
         self.label.setText(message)
-        self.adjustSize()
 
     def open(self, duration: int) -> None:
         self.show()
@@ -281,7 +280,6 @@ class ToastManager(QObject):
             oldest.dismiss()
             self._toasts.remove(oldest)
 
-        toast.adjustSize()
         self._restack()
         toast.open(duration)
 
@@ -322,11 +320,16 @@ class ToastManager(QObject):
 
     def _restack(self) -> None:
         area = self._window.contentsRect()
+        width = min(TOAST_WIDTH + 2 * SHADOW, max(1, area.width() - 2 * MARGIN))
         y = area.bottom() - MARGIN + 1
         for toast in reversed(self._toasts):
             if toast._closing:
                 continue
-            toast.adjustSize()
+            # adjustSize() measures the label at its preferred width before
+            # applying the card width. Wrapped errors then lose the last line.
+            toast.ensurePolished()
+            toast.setFixedWidth(width)
+            toast.resize(width, max(toast.minimumSizeHint().height(), toast.heightForWidth(width)))
             h = toast.height()
             toast.move(area.right() - MARGIN - toast.width() + 1, y - h)
             toast.raise_()

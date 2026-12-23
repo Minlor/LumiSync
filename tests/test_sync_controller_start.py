@@ -61,6 +61,14 @@ class SyncControllerStartTests(unittest.TestCase):
             time.sleep(0.01)
         return condition()
 
+    def test_explicit_stop_cancels_a_switch_queued_behind_another_worker(self):
+        controller, _ = self.make_controller()
+        with patch.object(controller, "sync_thread"), patch.object(controller, "_request_stop"):
+            controller.start_sync("music", [BLE_PANEL])
+            self.assertIsNotNone(controller._pending_start)
+            controller.stop_sync()
+            self.assertIsNone(controller._pending_start)
+
     def test_unsupported_capture_refuses_before_any_device_starts(self):
         controller, messages = self.make_controller()
         started = []
