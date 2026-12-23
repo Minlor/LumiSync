@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import struct
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PIL import Image
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QFont,
     QFontDatabase,
@@ -237,13 +237,25 @@ def _render_svg(source: Path, destination: Path, width: int, height: int) -> Non
 
 
 def _build_ico(source: Path, destination: Path) -> None:
+    """Write a Windows icon directory followed by one PNG per resolution."""
+    image = QImage(str(source))
+    sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+    directory = bytearray(struct.pack("<HHH", 0, 1, len(sizes)))
+    data = bytearray()
+    data_start = len(directory) + 16 * len(sizes)
+    for size in sizes:
+        frame = image.scaledToWidth(size, Qt.TransformationMode.SmoothTransformation)
+        output = QBuffer()
+        output.open(QIODevice.OpenModeFlag.WriteOnly)
+        if not frame.save(output, "PNG"):
+            raise RuntimeError(f"Could not encode {size}px icon from {source}")
+        png = bytes(output.data())
+        # ICO encodes a 256-pixel dimension as zero.
+        side = size if size < 256 else 0
+        directory.extend(struct.pack("<BBBBHHII", side, side, 0, 0, 1, 32, len(png), data_start + len(data)))
+        data.extend(png)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with Image.open(source) as image:
-        image.convert("RGBA").save(
-            destination,
-            format="ICO",
-            sizes=[(size, size) for size in (16, 20, 24, 32, 40, 48, 64, 128, 256)],
-        )
+    destination.write_bytes(directory + data)
 
 
 def main() -> None:

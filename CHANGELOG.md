@@ -53,8 +53,10 @@ All notable changes to LumiSync are recorded here.
 - Test colors are easier to tell apart through 15 zones, including the
   14-zone H6672 and the 15-bulb H7020.
 
-### Website
+### Packaging and website
 
+- LumiSync uses Qt for cover art and sign-in codes, removing the Pillow
+  dependency. Colours sampled from album covers may look slightly different.
 - The download page now reads its version from the app, shows the new
   music controls and includes updated icons and link previews.
 

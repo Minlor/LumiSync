@@ -265,7 +265,7 @@ def _check_integrations() -> int:
                        "cryptography.hazmat.primitives.serialization.pkcs12", "bleak", "tinytuya"):
             importlib.import_module(module)
         import certifi
-        import qrcode
+        from .utils.qr import sign_in_qr
         from .accounts.errors import AccountError
         from .accounts.secrets import CredentialVault
         from .accounts.tuya import TuyaSharingClient
@@ -274,7 +274,8 @@ def _check_integrations() -> int:
         import cryptography.x509  # noqa: F401 — the APK certificate reader requires this in frozen builds.
         if not Path(certifi.where()).is_file():
             raise RuntimeError("TLS certificate bundle is missing")
-        qrcode.make("lumisync-integration-check")
+        if sign_in_qr("lumisync-integration-check").isNull():
+            raise RuntimeError("Cannot render the sign-in code")
         client = TuyaSharingClient()
         client.close()
         for brand in ("lsc", "tuya"):

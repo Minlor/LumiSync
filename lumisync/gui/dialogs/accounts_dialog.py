@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -1003,15 +1002,11 @@ class AccountsDialog(QDialog):
                   lambda _: self._show_status("A new Govee code was sent. Enter it here to finish signing in."))
 
     def _show_qr(self, value) -> None:
-        import qrcode
+        from ...utils.qr import sign_in_qr
+
         self._qr_client, data = value
         self._qr_created = time.monotonic()
-        image = qrcode.make(data)
-        stream = io.BytesIO()
-        image.save(stream, format="PNG")
-        pixmap = QPixmap()
-        pixmap.loadFromData(stream.getvalue(), "PNG")
-        self.qr_label.setPixmap(pixmap.scaled(230, 230, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation))
+        self.qr_label.setPixmap(QPixmap.fromImage(sign_in_qr(data)))
         self.qr_label.show()
         self.qr_confirm.show()
         self._show_status("Scan and approve this code in Tuya Smart or Smart Life, then finish sign-in.")

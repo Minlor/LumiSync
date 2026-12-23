@@ -147,15 +147,12 @@ if sys.platform.startswith("linux"):
     binaries += _b
     hiddenimports += _h + ["jeepney", "jeepney.io.blocking"]
 
-# Pillow's PyInstaller hook drags in tkinter (and the tcl/tk runtime) via
-# PIL.ImageTk even though the GUI is pure Qt, and its AVIF codec is an 8 MB
-# binary — the app only builds PIL images from in-memory capture arrays.
+# Artwork and QR rendering use Qt. Skip optional image backends that
+# qrcode can discover in a developer's environment.
 excludes = [
     "tkinter",
     "_tkinter",
-    "PIL.ImageTk",
-    "PIL.AvifImagePlugin",
-    "PIL._avif",
+    "PIL",
     # macOS-only BLE backend; importing it on Windows raises (missing objc).
     "bleak.backends.corebluetooth",
 ]
@@ -179,9 +176,6 @@ a = Analysis(
 # Bundled files the app never loads at runtime. Windows-only names are kept
 # separate: the same trims are unverified against Linux's Qt platform plugins,
 # so the AppImage stays conservative.
-_BLOAT_MARKERS = (
-    "_avif.",  # PIL AVIF codec (belt and braces with the module exclude)
-)
 _WINDOWS_BLOAT_MARKERS = (
     # Qt uses Windows' ICU C API. A third-party ICU found on the build PATH
     # has versioned exports and shadows the system DLL, breaking Qt imports.
@@ -206,8 +200,6 @@ _WINDOWS_BLOAT_MARKERS = (
     # explicitly requested.
     "qdirect2d.dll",
 )
-if sys.platform == "win32":
-    _BLOAT_MARKERS += _WINDOWS_BLOAT_MARKERS
 
 
 def _is_bundle_bloat(entry):
@@ -215,7 +207,7 @@ def _is_bundle_bloat(entry):
     if "/translations/" in dest and dest.startswith("pyside6/"):
         return True  # Qt translations: the UI is English-only
     basename = dest.rsplit("/", 1)[-1]
-    return any(marker in basename for marker in _BLOAT_MARKERS)
+    return sys.platform == "win32" and any(marker in basename for marker in _WINDOWS_BLOAT_MARKERS)
 
 
 a.binaries = [entry for entry in a.binaries if not _is_bundle_bloat(entry)]

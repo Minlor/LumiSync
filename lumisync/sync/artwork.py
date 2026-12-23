@@ -4,44 +4,64 @@ from __future__ import annotations
 
 import asyncio
 import colorsys
-from io import BytesIO
 import sys
 import threading
 import time
 from typing import Callable
 
-from PIL import Image, UnidentifiedImageError
+import numpy as np
+from PySide6.QtCore import QBuffer, QIODevice, QSize, Qt
+from PySide6.QtGui import QImage, QImageReader
 
 from .audio import RGB
 
 
 MAX_ARTWORK_BYTES = 8 * 1024 * 1024
+MAX_ARTWORK_PIXELS = 4096 * 4096
+_ARTWORK_FORMATS = {b"png", b"jpeg", b"webp", b"gif", b"bmp"}
+
+
+def _thumbnail(data: bytes) -> QImage:
+    """Read the first raster frame on the worker, without a GUI application."""
+    buffer = QBuffer()
+    buffer.setData(data)
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    reader = QImageReader(buffer)
+    if reader.format().data() not in _ARTWORK_FORMATS:
+        return QImage()
+    size = reader.size()
+    if size.isEmpty() or size.width() * size.height() > MAX_ARTWORK_PIXELS:
+        return QImage()
+    if max(size.width(), size.height()) > 96:
+        target = size.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio)
+        reader.setScaledSize(target.expandedTo(QSize(1, 1)))
+    return reader.read().convertToFormat(QImage.Format.Format_RGBA8888)
+
+
+def _dominant_colors(image: QImage, limit: int) -> list[tuple[int, RGB]]:
+    # RGBA8888 has no row padding. Group nearby shades by the top three
+    # bits of each channel, but keep the original mean RGB of each group.
+    pixels = np.frombuffer(image.constBits(), dtype=np.uint8).reshape(-1, 4)[:, :3]
+    bins = (pixels >> 5) @ np.array([64, 8, 1])
+    counts = np.bincount(bins)
+    occupied = np.flatnonzero(counts)
+    top = occupied[np.argsort(counts[occupied])[-limit:]]
+    sums = np.stack([np.bincount(bins, weights=channel)[top] for channel in pixels.T], axis=1)
+    means = np.rint(sums / counts[top, None]).astype(int)
+    return [(int(counts[index]), (r, g, b)) for index, (r, g, b) in zip(top, means.tolist())]
 
 
 def extract_palette(image_bytes: bytes | None, color_count: int = 6) -> list[RGB]:
     """Extract a compact, saturated palette from encoded cover artwork."""
-    if not image_bytes or color_count <= 0:
+    if not image_bytes or len(image_bytes) > MAX_ARTWORK_BYTES or color_count <= 0:
         return []
 
-    try:
-        with Image.open(BytesIO(image_bytes)) as source:
-            image = source.convert("RGB")
-            image.thumbnail((96, 96), Image.Resampling.LANCZOS)
-            quantized = image.quantize(
-                colors=max(8, min(32, color_count * 3)),
-                method=Image.Quantize.MEDIANCUT,
-            )
-            color_table = quantized.getpalette() or []
-            indexed_colors = quantized.getcolors() or []
-    except (OSError, UnidentifiedImageError, ValueError):
+    image = _thumbnail(image_bytes)
+    if image.isNull():
         return []
 
     candidates: list[tuple[float, RGB]] = []
-    for population, index in indexed_colors:
-        offset = int(index) * 3
-        if offset + 2 >= len(color_table):
-            continue
-        red, green, blue = color_table[offset : offset + 3]
+    for population, (red, green, blue) in _dominant_colors(image, max(8, min(32, color_count * 3))):
         hue, saturation, value = colorsys.rgb_to_hsv(
             red / 255.0,
             green / 255.0,
@@ -56,9 +76,9 @@ def extract_palette(image_bytes: bytes | None, color_count: int = 6) -> list[RGB
             saturation = min(1.0, max(0.38, saturation * 1.16))
         value = min(1.0, max(0.34, value * 1.08))
         enriched = colorsys.hsv_to_rgb(hue, saturation, value)
-        color = tuple(int(round(channel * 255)) for channel in enriched)
+        r, g, b = (round(channel * 255) for channel in enriched)
         score = float(population) * (0.35 + saturation) * (0.30 + value)
-        candidates.append((score, color))
+        candidates.append((score, (r, g, b)))
 
     palette: list[RGB] = []
     for _score, color in sorted(candidates, reverse=True):
