@@ -2,32 +2,61 @@
 
 All notable changes to LumiSync are recorded here.
 
-## Unreleased
+## 1.1.0 — 2026-12-23
 
-### Fixes
+### New
 
-- The ASUS laptop keyboard is shown as built-in instead of USB, on the PC
-  page, in the Monitor and Music sync lists and when removing it. It is
-  driven over the laptop's ACPI interface, not USB.
-- A custom LED layout is no longer replaced by the default when LumiSync
-  starts (thanks @tchrisbaker, #73). If the light's zone count changed, the
-  saved layout is fitted to it the same way Monitor sync does, and it is
-  only saved again when you edit it.
-- In the LED layout's Test colors, each LED keeps its own colour on the
-  strip and in the preview, so a dragged tile visibly moves to its new spot
-  (thanks @tchrisbaker, #73).
-- Moving the LED layout's Capture depth slider keeps the zone order you set
-  with drag, Reverse order and Shift start, instead of resetting it to the
-  default.
-- Test colors on lights with 11 to 13 zones are now blue, chartreuse and
-  rose for the extra LEDs, instead of near-copies of the first three.
-- Govee H7020 string lights now follow screen and music sync as one colour.
-  They ignore the per-zone stream that other Govee lights use, so sync did
-  nothing on them (#49).
-- A light's details panel has a Sync stream choice for Govee lights on the
-  local connection: per zone, one colour, or per bulb (experimental). Per
-  bulb sends each bulb's colour with a different command; try it if per
-  zone does nothing on your light.
+- In Music Sync, use Single Colour to pulse one shade or Custom Palette to
+  pick colours for bass, mids and treble. Pair it with Band Split to light
+  separate sections of a strip. You can change colours while music plays
+  and LumiSync remembers them next time (#49).
+- On supported RGB lights, Boost colour previews a brighter shade. Apply
+  sends the colour once and leaves the brightness setting alone (#54).
+- Open Device details → Sync help for troubleshooting steps specific to
+  your Govee, Tuya or LSC light. Copy details gives you a report without
+  device names, network addresses or account details (#31, #43, #49, #52).
+- Govee lights on LAN have a Sync stream selector. Choose Per zone, One
+  colour or the experimental Per bulb mode. H7020 string lights now use
+  One colour by default because they ignore the usual per-zone commands.
+  An H7020 owner also confirmed separate colours with Per bulb (#49).
+- Experimental macOS screen capture checks for screen recording permission
+  when you start Monitor Sync. It requires a Python installation and still
+  needs verification on a Mac (#5).
+
+### Sync and device fixes
+
+- Monitor and Music Sync no longer restart a healthy Govee per-zone stream
+  every ten seconds. This targets the blinking reported in #54 and #80.
+  LumiSync still retries after a gap in frame delivery. If another app
+  takes control or the strip reboots, stop and restart sync.
+- On Windows the display picker shows physical pixel dimensions at fractional
+  scaling levels (#80).
+- Manually added lights named like the example in Add Device, such as
+  Govee H6672 or Govee H7020, now get the same zone count and stream
+  defaults as lights saved with just the model number.
+- If a Wayland share fails before delivering a frame, the next Start can ask
+  for a fresh selection. The log includes the capture error. Wrapped error
+  notifications now fit their text (#5).
+- The ASUS laptop keyboard now appears as built-in on the PC page, in
+  the sync lists and in the removal dialog (#70).
+
+### LED layout
+
+- Custom layouts survive a restart. If the zone count changes, LumiSync
+  fits the layout to the light and only saves it again when you edit it.
+  Each LED keeps its test colour as you drag it in the preview.
+  Thanks to @tchrisbaker for both fixes (#73).
+- Adjusting Capture depth preserves the order you set by dragging zones,
+  reversing them or shifting the start (#74).
+- Test colors waits for sync to release the lights, retries the first
+  mode switch once and refreshes the Govee per-zone test pattern (#80).
+- Test colors are easier to tell apart through 15 zones, including the
+  14-zone H6672 and the 15-bulb H7020.
+
+### Website
+
+- The download page now reads its version from the app, shows the new
+  music controls and includes updated icons and link previews.
 
 ## 1.0.1 — 2026-12-07
 

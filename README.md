@@ -21,14 +21,22 @@ Visit the website: [lumisync.minlor.net](https://lumisync.minlor.net)
 ---
 
 > [!NOTE]
-> LumiSync 1.0 supports Windows and Linux X11. Monitor sync on Wayland is experimental (see the platform notes); macOS screen capture is not supported yet.
+> **New in [LumiSync 1.1.0](CHANGELOG.md)** — Pick music colours for bass,
+> mids and treble, fine-tune LED layouts with clearer test colours, and
+> choose how Govee string lights sync. Open **Device details → Sync help**
+> if a light works manually but stays still during sync.
+
+Download LumiSync for [Windows](https://github.com/Minlor/LumiSync/releases/latest/download/LumiSync-Setup.exe)
+or [Linux](https://github.com/Minlor/LumiSync/releases/latest/download/LumiSync-x86_64.AppImage.tar.gz).
+Screen capture works on Windows and X11. Wayland and macOS capture are
+experimental. See [platform support](#platform-support) for details.
 
 ## Features
 
 | Feature | Description |
 |---------|-------------|
 | **Monitor Sync** | Map screen regions to compatible local lights, with display selection and custom LED layouts |
-| **Music Sync** | Choose audio reactions and palettes, or use Auto Director |
+| **Music Sync** | Pulse one colour, pick separate colours for bass, mids and treble, or let Auto Director choose a reaction |
 | **Device controls** | Power, brightness, color and white temperature appear only where supported; switches and plugs get appropriate controls |
 | **Personal accounts** | Govee, Tuya Smart and LSC email/password; Govee API keys; Tuya/Smart Life QR authorization |
 | **Plug metering** | Device-reported watts, volts and amps; monthly energy history and daily readings on supported Tuya/LSC plugs |
@@ -43,7 +51,7 @@ support depends on its firmware, capabilities, and the account's authorization.
 
 | Family | Transport | Notes |
 |--------|-----------|-------|
-| Govee strips/bulbs | LAN (UDP), account MQTT, Platform API | LAN for sync; account/API connections for manual controls |
+| Govee strips, bulbs and string lights | LAN (UDP), account MQTT, Platform API | LAN for sync, account/API for manual controls. See [sync options for the H7020 and H6672](#troubleshooting) |
 | iDotMatrix panels | Bluetooth LE | Drawing, animations, clock, rotation, countdown, scoreboard; sync uses an ambient colour |
 | LSC / Tuya WiFi lights, switches and plugs | Tuya LAN, personal account or Smart Life QR | LSC/Tuya Smart email/password; authorized local-key import; controls follow the device schema; RGBIC strips (Battletron, wall washers) sync up to 20 colour zones, see below; supported plug metering |
 | Gigabyte RGB Fusion 2 motherboards | USB HID (Windows and Linux; Linux needs a udev rule, see the platform notes) | Found by Find Devices; power, brightness and one colour for the whole board, also as a sync target; verified on the B550 AORUS ELITE (IT5702, `048D:5702`) under Windows and under Linux (WSL2 kernel with USB passthrough; not yet on a native Linux desktop) |
@@ -81,7 +89,7 @@ above) has its own **PC** page:
 
 ## Screenshots
 
-Screenshots show LumiSync 1.0.1 with **example devices, accounts and readings**.
+Screenshots show LumiSync 1.1.0 with **example devices, accounts and readings**.
 
 ### Devices
 
@@ -114,12 +122,12 @@ visible; monthly energy totals and daily readings load on demand.
       <img src="assets/screenshots/lumisync-monitor-sync.png" alt="LumiSync Monitor Sync screen with example lights and PC lighting as sync targets"/>
     </td>
     <td width="50%">
-      <img src="assets/screenshots/lumisync-music-sync.png" alt="LumiSync Music Sync screen with example sync targets and Auto Director controls"/>
+      <img src="assets/screenshots/lumisync-music-sync.png" alt="Music Sync with Band Split selected and custom colours for bass, mids and treble"/>
     </td>
   </tr>
   <tr>
     <td align="center"><strong>Monitor Sync</strong><br/>Map display colors across one or more lights.</td>
-    <td align="center"><strong>Music Sync</strong><br/>Choose reactions and palettes or let Auto Director decide.</td>
+    <td align="center"><strong>Music Sync</strong><br/>Give each part of the strip its own music colour with Band Split.</td>
   </tr>
 </table>
 
@@ -177,7 +185,7 @@ empty, the app logs a warning and checks only the release's own checksum.
   that. Then `gh secret set UPDATE_SIGNING_KEY < PATH`, keep an offline copy
   of the private key, and delete `PATH`.
 - **Check a release by hand**:
-  `uv run python tools/update_signing.py verify --manifest LumiSync-Windows-SHA256SUMS.txt --signature LumiSync-Windows-SHA256SUMS.txt.sig --version 1.0.1`.
+  `uv run python tools/update_signing.py verify --manifest LumiSync-Windows-SHA256SUMS.txt --signature LumiSync-Windows-SHA256SUMS.txt.sig --version 1.1.0`.
 - **Rotate the key**: generate a new key with `--write-public` (the old key
   stays listed) and ship a release still signed with the old key. From the
   next release, set `UPDATE_SIGNING_KEY` to the new key; once most installs
@@ -232,12 +240,18 @@ empty, the app logs a warning and checks only the release's own checksum.
 > - Fedora: `sudo dnf install pipewire-gstreamer`
 > - Arch: `sudo pacman -S gst-plugin-pipewire`
 >
-> The desktop's sharing dialog asks once which screen to share (and remembers
-> it where the desktop supports that); the Display setting applies only on
-> Windows and X11. Without these packages Monitor sync says what to install.
-> Wayland capture is confirmed on Hyprland (thanks @devendr4, #5) and on a
-> headless wlroots session, but not yet on GNOME or KDE. macOS screen capture
-> is not supported.
+> On Wayland, choose a screen in the desktop's sharing dialog. Some desktops
+> remember your selection. Users have reported success on [Hyprland](https://github.com/Minlor/LumiSync/issues/5#issuecomment-7570619703)
+> and [KDE Plasma](https://github.com/Minlor/LumiSync/issues/5#issuecomment-7606855889).
+> GNOME still needs testing. If sharing stops before the first frame, start
+> Monitor sync again to choose a screen. See [#5](https://github.com/Minlor/LumiSync/issues/5)
+> for the report from Niri with the GNOME portal.
+>
+> **macOS (experimental, unverified)** uses MSS for screen capture.
+> Install with Python. There is no prebuilt Mac app.
+> Start Monitor sync to request screen recording access. If prompted, allow
+> the app or terminal that launched LumiSync under **System Settings → Privacy
+> & Security → Screen & System Audio Recording**, then reopen it.
 >
 > **Music sync on Linux:** "Current Artwork" colours come from the playing
 > MPRIS player's cover and need `busctl` (systemd) or `gdbus` (GLib).
@@ -311,7 +325,7 @@ Android installation or developer account is needed.
 
 - **Devices** — Discover lights, switches and plugs; connect vendor accounts, choose local/cloud connections, create groups, and view supported electrical readings and energy history.
 - **Monitor Sync** — Map display colors to selected devices, groups, zones, and custom LED regions. A brightness boost lifts dim and midtone content without changing hue.
-- **Music Sync** — Choose reactions, palettes, targets and brightness, or use Auto Director.
+- **Music Sync** — Choose a reaction and palette or use Auto Director. **Single Colour** pulses one colour with the music. **Custom Palette** lets you pick colours for bass, mids and treble. Try **Band Split** to see them on separate sections of a strip.
 - **PC** — Lighting inside or attached to this computer: Gigabyte RGB Fusion 2 motherboard lighting (colour, brightness, colour correction and per-zone layout), the Logitech G502 HERO mouse (colour, brightness, colour correction, per-zone layout, fixed colour, breathing or colour cycle with a speed, and an optional separate logo colour), the Lorgar AZAR keyboard (one colour or a built-in effect, brightness and power; a sync target only after opting in on its card, as one colour with limited updates, because every change wears the keyboard's memory) and the ASUS TUF Gaming A15 (FA506NCR) laptop keyboard (power, brightness and one colour). The page finds this hardware by itself while it is open; **Scan this PC** looks again at once, without a network search (Windows and Linux).
 - **Draw** — Paint still images or frame-by-frame animations for compatible iDotMatrix panels. The device inspector's Panel Tools opens clock, countdown, scoreboard, and rotation controls.
 - **Settings** — Four tabs, General, Sync, Updates and About: choose Acrylic, Mica or Solid Dark; tune sync, startup and system-tray behavior; check for updates (one-click download/install on Windows and for an AppImage in a folder you own); About shows your version, account setup, the logs folder and links to the repository, the author's GitHub and Ko-fi.
@@ -322,12 +336,27 @@ the scrolling content. Daily readings and technical details expand on demand.
 
 ### Configuration
 
-- **LED Mapping** - Customize which screen regions map to which LEDs
+- **LED layout** — Turn on **Test colors** and drag zones to match the strip. Each zone keeps its colour as you move it. Adjusting **Capture depth** preserves the order, which also survives a restart.
+- **Boost colour** - On Devices, select an RGB light and choose **Boost colour…** to preview a one-time adjustment from 100% to 150%. The device brightness setting stays unchanged. Black and colours already at full intensity have no room to brighten.
 - **Brightness** - Adjust per-mode brightness (10-100%), plus a 100-150% tone-map boost for Monitor Sync. "Brightness per light" dims or brightens individual lights (10-100% of the mode's brightness); a light's level is shared by Monitor and Music Sync
-- **Display Selection** - Choose which monitor to capture (multi-monitor support; Windows and X11 only, on Wayland the desktop's sharing dialog picks the screen)
+- **Display Selection** - Choose which monitor to capture. Windows shows the resolution in physical pixels. On Wayland use the desktop's sharing dialog.
 - **Sync Tuning** - Tune smoothing, saturation, frame rate, gamma and music response
 
 ### Troubleshooting
+
+If manual colours work but the lights stay solid during sync, open **Devices →
+Device details → Sync help**. Follow the steps for that connection. **Copy
+details** copies the short report shown in the dialog. Include it in a bug
+report with the result of the colour test. It omits device names, addresses,
+identifiers and account details.
+
+For Govee lights connected locally, stop sync and check **Sync stream** in
+Device details. **One colour** sends the same colour to the whole light.
+The H7020 defaults to this mode. For individual bulbs try **Per bulb**
+(experimental), [confirmed by an H7020 owner](https://github.com/Minlor/LumiSync/issues/49#issuecomment-7591858331).
+For an H6672, start with 14 zones and check how many different colours appear
+in **Monitor → LED layout**. If another app takes over a strip or the strip
+reboots while streaming, stop and restart sync to regain control.
 
 If a connection or command fails, open **Settings → About → Open logs folder**.
 Connection logs and native crash diagnostics are kept there. Try **Find Devices**
@@ -387,7 +416,7 @@ application setup; review those images for private details before sharing.
 | Windows | dxcam | ✅ Full support |
 | Linux (X11) | mss | ⚠️ Partial |
 | Linux (Wayland) | xdg-desktop-portal + PipeWire (GStreamer) | 🧪 Experimental |
-| macOS | - | ❌ Not supported |
+| macOS | MSS / CoreGraphics | Experimental, Python install only, unverified on a Mac |
 
 ## Roadmap
 
@@ -397,8 +426,9 @@ application setup; review those images for private details before sharing.
 - [x] iDotMatrix drawing and display tools
 - [x] Wayland screen capture (experimental, through the screen-sharing portal)
 - [x] Wayland capture verified on Hyprland
-- [ ] Wayland capture verified on GNOME and KDE
-- [ ] macOS screen capture
+- [x] Wayland capture reported working on KDE Plasma
+- [ ] Verify Wayland capture on GNOME and retest Niri with the GNOME portal
+- [ ] Verify macOS screen capture on a Mac
 - [x] Basic color control mode
 - [ ] Custom sync algorithms
 - [ ] Plugin system for community extensions

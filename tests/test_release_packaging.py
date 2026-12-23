@@ -41,7 +41,9 @@ class ReleasePackagingTests(unittest.TestCase):
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
-        self.assertIn("## 1.0.0", changelog)
+        installer = (ROOT / "packaging" / "windows" / "LumiSync.iss").read_text(encoding="utf-8")
+        self.assertIn(f'#define MyAppVersion "{__version__}"', installer)
+        self.assertRegex(changelog, rf"(?m)^## {re.escape(__version__)} — \d{{4}}-\d{{2}}-\d{{2}}$")
         self.assertNotIn("Development Status :: 3 - Alpha", pyproject)
 
         # docs/ holds the maintainer's local notes and is not in git, so a

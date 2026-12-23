@@ -20,7 +20,7 @@ const screenshotSizes = {
   "accounts": [860, 700],
   "devices": [1297, 792],
   "monitor-sync": [1297, 792],
-  "music-sync": [1297, 792],
+  "music-sync": [1297, 864],
   "pc-lighting": [1180, 792],
   "plug-energy": [1297, 920],
 } as const;
@@ -39,12 +39,12 @@ function Screenshot({ name, alt, caption, eager = false }: { name: ScreenshotNam
 
 const features = [
   { title: "Match your screen", copy: "Mirror the colours at the edge of your display across a single light or an entire room.", icon: Monitor },
-  { title: "React to music", copy: "Turn audio into responsive colour and motion, with Auto Director when you want it hands-free.", icon: Music2 },
-  { title: "Control lights and plugs", copy: "Use the controls each device supports. Switches get power controls; compatible plugs also show electrical readings.", icon: SlidersHorizontal },
+  { title: "React to music", copy: "Pick a colour for each part of the music or let Auto Director choose how your lights react.", icon: Music2 },
+  { title: "Control lights and plugs", copy: "Preview a brighter shade with Boost colour on supported RGB lights. Check power use on compatible smart plugs.", icon: SlidersHorizontal },
 ];
 
 const devices = [
-  ["Govee", "LAN / account / API", "Strips and bulbs"],
+  ["Govee", "LAN / account / API", "Strips, bulbs and string lights"],
   ["iDotMatrix", "Bluetooth LE", "Pixel displays"],
   ["LSC / Tuya", "LAN / account", "Lights, switches and plugs"],
   ["PC lighting", "USB / ASUS ACPI", "Gigabyte RGB Fusion 2 boards, Logitech G502 HERO, Lorgar AZAR, ASUS TUF Gaming A15 keyboard"],
@@ -75,7 +75,7 @@ export default function Home({ version }: { version: string }) {
             <a className="button secondary" href={downloads.linux}><FaLinux aria-hidden="true" /> Download for Linux</a>
           </div>
           <p className="heroNote">Free &amp; open source · Windows &amp; Linux. Local sync, with optional vendor accounts for cloud control.</p>
-          <p className="releaseNote"><a href={releaseNotes}>{`New in ${releaseLine(version)}: PC lighting, Windows installer, brighter monitor sync and in-app updates.`}</a></p>
+          <p className="releaseNote"><a href={releaseNotes}>{`New in ${releaseLine(version)} — Custom music palettes, clearer LED layout tests and more Govee sync options.`}</a></p>
         </div>
         <div className="heroPreview">
           <Screenshot name="plug-energy" alt="LumiSync device inventory and smart plug readings" caption="Device controls and supported plug readings." eager />
@@ -99,11 +99,11 @@ export default function Home({ version }: { version: string }) {
 
       <section className="productSection" id="screen-sync">
         <div className="productCopy">
-          <h2>Screen colors<br />across your lights.</h2>
-          <p>Choose a display, map its regions to your LEDs, then adjust brightness, smoothing, saturation, and frame rate until it feels right.</p>
+          <h2>Screen colours<br />across your lights.</h2>
+          <p>Choose a display and drag each LED zone to match your setup. Each zone keeps its test colour as you move it, so you can follow it on the strip.</p>
           <ul>
-            <li>Multi-monitor selection</li>
-            <li>Custom LED region mapping</li>
+            <li>Saved layouts that keep your zone order</li>
+            <li>Adjustable capture depth and smoothing</li>
             <li>Groups and individual lights</li>
           </ul>
         </div>
@@ -113,14 +113,14 @@ export default function Home({ version }: { version: string }) {
       <section className="productSection productReverse" id="music-sync">
         <div className="productCopy">
           <h2>Let every beat<br />set the mood.</h2>
-          <p>Choose a reaction and a palette yourself, or let Auto Director follow the energy so the lighting stays alive without needing attention.</p>
+          <p>Use Custom Palette to pick separate colours for bass, mids and treble. With Single Colour, one shade pulses to the music.</p>
           <ul>
-            <li>Audio-reactive patterns</li>
-            <li>Curated colour palettes</li>
-            <li>Automatic scene direction</li>
+            <li>Band Split for separate sections of a strip</li>
+            <li>Saved colours and preset palettes</li>
+            <li>Automatic reactions with Auto Director</li>
           </ul>
         </div>
-        <Screenshot name="music-sync" alt="LumiSync music sync settings" caption="Choose reactions, palettes and local targets." />
+        <Screenshot name="music-sync" alt="LumiSync Music Sync with Band Split and a Custom Palette" caption="Choose a colour for each frequency band." />
       </section>
 
       <section className="productSection" id="pc-lighting">
@@ -139,7 +139,7 @@ export default function Home({ version }: { version: string }) {
       <section className="deviceSection" id="devices">
         <div className="sectionHeading compactHeading">
           <h2>Different brands.<br />One control room.</h2>
-          <p>Connect over your local network, Bluetooth or your own vendor account. Screen and music sync use supported local connections; cloud connections provide manual control.</p>
+          <p>Screen and music sync use supported local connections. For setup tips specific to your light, open Sync help in Device details. You can also control devices manually through a vendor account.</p>
         </div>
         <div className="deviceContent">
           <Screenshot name="devices" alt="Example LED strip, matrix, wall switch and smart plugs" caption="Distinct device types and controls that fit their capabilities." />
@@ -151,7 +151,8 @@ export default function Home({ version }: { version: string }) {
                 <tr key={family}><th scope="row">{family}</th><td>{connection}</td><td>{products}</td></tr>
               ))}</tbody>
             </table>
-            <p className="supportNote">Support varies by model and firmware. iDotMatrix uses Bluetooth; supported local Tuya connections need an authorized device key.</p>
+            <p className="supportNote">Govee H7020 string lights sync in one colour over LAN by default. Try the experimental per-bulb mode for separate colours.</p>
+            <p className="supportNote">Support varies by model and firmware. Local Tuya connections need an authorized device key.</p>
           </div>
         </div>
       </section>
@@ -184,7 +185,7 @@ export default function Home({ version }: { version: string }) {
           <a className="downloadOption" href={downloads.linux}><FaLinux aria-hidden="true" /><span><strong>Linux</strong><small>AppImage · x86_64</small></span><ArrowDownToLine aria-hidden="true" /></a>
           <a className="downloadOption" href={downloads.pypi}><FaPython aria-hidden="true" /><span><strong>Install with pip</strong><small>Python 3.11+ · advanced</small></span><ArrowRight aria-hidden="true" /></a>
         </div>
-        <p className="requirements">Windows 10/11. Linux AppImage requires glibc 2.35+; screen sync works on X11 and is experimental on Wayland. macOS screen capture is in progress.</p>
+        <p className="requirements">Windows 10/11. The Linux AppImage requires glibc 2.35+. Screen sync works on X11 and is experimental on Wayland. macOS screen capture is experimental and unverified. It requires a Python install because there is no prebuilt Mac app.</p>
         <p className="releaseNote"><a href={releaseNotes}>Release notes</a> · <a href={accountGuide}>Account setup</a></p>
       </section>
 

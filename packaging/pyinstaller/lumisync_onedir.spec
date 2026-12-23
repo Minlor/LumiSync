@@ -18,7 +18,9 @@ def _version_file():
     """Generate Windows file-version metadata from the package version."""
     text = (ROOT / "lumisync" / "__init__.py").read_text(encoding="utf-8")
     match = re.search(r'__version__\s*=\s*"([^"]+)"', text)
-    version = match.group(1) if match else "1.0.0"
+    if not match:
+        raise ValueError("Cannot read the LumiSync version for Windows file metadata")
+    version = match.group(1)
     parts = [int(part) for part in re.findall(r"\d+", version)[:4]]
     while len(parts) < 4:
         parts.append(0)
