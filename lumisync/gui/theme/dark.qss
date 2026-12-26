@@ -23,6 +23,11 @@ QDialog {
     background: {bg};
 }
 
+QFrame#UpdateContent {
+    background: {surface};
+    border-bottom: 1px solid {fl_divider};
+}
+
 /* The rail and the content share one layer, as in WinUI's NavigationView. */
 QStackedWidget#ContentStack,
 QFrame#Sidebar {

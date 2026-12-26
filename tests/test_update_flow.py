@@ -1,4 +1,4 @@
-"""Main-window update decisions: background checks never open a modal dialog."""
+"""Background update decisions and interactive update prompts."""
 
 import os
 import unittest
@@ -7,7 +7,11 @@ from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QTimer, QUrl  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton, QWidget  # noqa: E402
+
 from lumisync.gui.main_window import LumiSyncMainWindow  # noqa: E402
+from lumisync.gui.theme import apply_theme  # noqa: E402
 from lumisync.updates import ReleaseAsset, UpdateCheckResult  # noqa: E402
 
 
@@ -17,6 +21,7 @@ def _result(version="1.0.1", assets=()):
         latest_version=version,
         is_update_available=True,
         release_url="https://example/release",
+        body="Release notes supplied by GitHub.",
         assets=tuple(assets),
     )
 
@@ -68,6 +73,77 @@ class BackgroundUpdateCheckTests(unittest.TestCase):
         result = _result()
         LumiSyncMainWindow._on_update_available(window, result)  # type: ignore[arg-type]
         window.show_update_dialog.assert_called_once_with(result)
+
+
+class UpdatePromptTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.addClassCleanup(cls.app.setStyleSheet, cls.app.styleSheet())
+        apply_theme(cls.app)
+
+    def setUp(self):
+        self.window = QWidget()
+        self.addCleanup(self.window.deleteLater)
+        self.window.update_controller = SimpleNamespace(ready_installer=None)
+        self.window.can_install_update = MagicMock(return_value=True)
+        self.window._start_update_download = MagicMock()
+        self.window.install_ready_update = MagicMock()
+        self.window.show_status = MagicMock()
+        self.result = _result()
+
+    def choose(self, primary, *, later=False, platform="win32"):
+        widths = {}
+
+        def click():
+            dialog = self.app.activeModalWidget()
+            buttons = {b.text(): b for b in dialog.findChildren(QPushButton) if b.isVisible()}
+            for name, button in buttons.items():
+                widths[name] = (button.width(), button.sizeHint().width())
+            selected = buttons.get("Later" if later else primary)
+            if selected is None:
+                dialog.reject()
+            else:
+                selected.click()
+
+        with patch("lumisync.gui.main_window.sys.platform", platform):
+            QTimer.singleShot(0, click)
+            if self.window.update_controller.ready_installer:
+                LumiSyncMainWindow._offer_ready_update(self.window)
+            else:
+                LumiSyncMainWindow.show_update_dialog(self.window, self.result)
+        self.assertEqual(set(widths), {primary, "Later"})
+        for name, (actual, required) in widths.items():
+            self.assertGreaterEqual(actual, required, name)
+
+    def test_download_requires_confirmation_even_with_release_notes(self):
+        self.choose("Download update", later=True)
+        self.window._start_update_download.assert_not_called()
+        self.choose("Download update")
+        self.window._start_update_download.assert_called_once_with(self.result, interactive=True)
+
+    def test_manual_install_only_opens_the_release_on_accept(self):
+        self.window.can_install_update.return_value = False
+        with patch("lumisync.gui.main_window.QDesktopServices.openUrl") as open_url:
+            self.choose("Open release", later=True)
+            open_url.assert_not_called()
+            self.choose("Open release")
+            open_url.assert_called_once_with(QUrl(self.result.release_url))
+        self.window._start_update_download.assert_not_called()
+
+    def test_restart_is_a_separate_choice(self):
+        self.window.update_controller.ready_installer = "setup.exe"
+        self.choose("Restart && update", later=True)
+        self.window.install_ready_update.assert_not_called()
+        self.choose("Restart && update")
+        self.window.install_ready_update.assert_called_once()
+
+    def test_appimage_updates_in_place_before_restart(self):
+        self.choose("Update now", platform="linux")
+        self.window._start_update_download.assert_called_once_with(self.result, interactive=True)
+        self.window.update_controller.ready_installer = "LumiSync.AppImage"
+        self.choose("Restart now", platform="linux")
+        self.window.install_ready_update.assert_called_once()
 
 
 class InstallEligibilityTests(unittest.TestCase):

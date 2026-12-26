@@ -25,6 +25,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QDesktopServices
 
 from ..updates import (
+    GITHUB_RELEASES_URL,
     appimage_child_environment,
     appimage_restart_command,
     appimage_update_target,
@@ -33,7 +34,7 @@ from ..updates import (
 )
 
 from .app_settings import app_settings
-
+from .dialogs.update_dialog import confirm_update
 from .resources.icons import IconKey, icon as app_icon
 from .widgets import NavigationShell
 from .widgets.toast import ToastManager
@@ -542,66 +543,36 @@ class LumiSyncMainWindow(QMainWindow):
         )
 
     def show_update_dialog(self, result=None) -> None:
-        """Offer the newest release: install it, open it, skip it or wait."""
+        """Offer the update or its release page for manual installs."""
         result = result or self.update_controller.last_result
         if result is None or not result.is_update_available:
             return
         if self.update_controller.ready_installer:
             self._offer_ready_update()
             return
-        release_url = result.release_url or "https://github.com/Minlor/LumiSync/releases"
-        latest = result.latest_version or "a newer version"
-        skipped = self._update_is_skipped(result)
         can_install = self.can_install_update(result)
-
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Information)
-        box.setWindowTitle("LumiSync Update Available")
-        box.setText(f"LumiSync v{latest} is available.")
-        note = " You skipped this version earlier." if skipped else ""
-        if can_install:
-            replaced = (
-                "it replaces this AppImage" if sys.platform.startswith("linux") else "it runs"
-            )
-            box.setInformativeText(
-                f"You are running v{result.current_version}.{note} Download and "
-                "install it now? The download is checked against the release's "
-                f"SHA-256 checksum before {replaced}, and your settings are kept."
-            )
-            download_button = box.addButton(
-                "Download && Install", QMessageBox.ButtonRole.AcceptRole
-            )
+        if not can_install:
+            action = "Open release"
+            detail = "Download the update from the GitHub release page."
+        elif sys.platform.startswith("linux"):
+            action = "Update now"
+            detail = "LumiSync will verify the download and replace this AppImage."
         else:
-            box.setInformativeText(
-                f"You are running v{result.current_version}.{note} "
-                "Open the release page to download it."
-            )
-            download_button = None
-        open_button = box.addButton(
-            "Release Notes" if can_install else "Open Release",
-            QMessageBox.ButtonRole.ActionRole,
-        )
-        skip_button = None
-        if result.latest_version and not skipped:
-            skip_button = box.addButton(
-                "Skip This Version", QMessageBox.ButtonRole.ActionRole
-            )
-        box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(download_button or open_button)
-        body = (getattr(result, "body", None) or "").strip()
-        if body:
-            box.setDetailedText(body[:4000])
+            action = "Download update"
+            detail = "LumiSync will verify the download and keep your settings."
 
-        box.exec()
-        clicked = box.clickedButton()
-        if download_button is not None and clicked is download_button:
+        latest = result.latest_version
+        if not confirm_update(
+            self,
+            heading=f"LumiSync v{latest} is available" if latest else "Update available",
+            message=f"You're using v{result.current_version}. {detail}",
+            action=action,
+        ):
+            return
+        if can_install:
             self._start_update_download(result, interactive=True)
-        elif skip_button is not None and clicked is skip_button:
-            self.settings.setValue("updates/skipped_version", str(latest))
-            self._set_update_badge(False)
-            self.show_status(f"Skipped LumiSync v{latest}.")
-        elif clicked is open_button:
-            QDesktopServices.openUrl(QUrl(release_url))
+        else:
+            QDesktopServices.openUrl(QUrl(result.release_url or GITHUB_RELEASES_URL))
 
     def _start_update_download(self, result, *, interactive: bool = True) -> None:
         self.settings.remove("updates/skipped_version")
@@ -673,39 +644,25 @@ class LumiSyncMainWindow(QMainWindow):
         )
 
     def _offer_ready_update(self) -> None:
-        path = self.update_controller.ready_installer
-        if not path:
+        if not self.update_controller.ready_installer:
             return
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Information)
-        box.setWindowTitle("LumiSync Update Ready")
-        if sys.platform.startswith("linux"):
-            box.setText("The update was downloaded, verified and installed.")
-            box.setInformativeText(
-                "Restart to finish updating: LumiSync closes and starts the new "
-                "version. Your devices and settings are kept."
-            )
-        else:
-            box.setText("The update was downloaded and verified.")
-            box.setInformativeText(
-                "LumiSync closes while the installer runs, then starts again. "
-                "Your devices and settings are kept."
-            )
-        install_button = box.addButton(
-            "Restart && Update", QMessageBox.ButtonRole.AcceptRole
+        on_linux = sys.platform.startswith("linux")
+        restart = (
+            "Restart LumiSync to use the new version."
+            if on_linux
+            else "LumiSync will restart to install the verified update."
         )
-        box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(install_button)
-        box.exec()
-        if box.clickedButton() is install_button:
+        if confirm_update(
+            self,
+            heading="Update installed" if on_linux else "Update ready to install",
+            message=f"{restart}\nYour devices and settings are kept.",
+            action="Restart now" if on_linux else "Restart && update",
+        ):
             self.install_ready_update()
+        elif on_linux:
+            self.show_status("The update is installed. Restart LumiSync to finish updating.")
         else:
-            if sys.platform.startswith("linux"):
-                self.show_status(
-                    "The update is installed. Restart LumiSync to finish updating."
-                )
-            else:
-                self.show_status("The update is ready. Install it from Settings when you like.")
+            self.show_status("The update is ready. Install it from Settings when you like.")
 
     def install_ready_update(self) -> None:
         """Run the verified installer silently and quit so it can replace us."""
