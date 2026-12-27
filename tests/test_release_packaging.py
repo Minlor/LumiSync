@@ -28,6 +28,11 @@ class ReleasePackagingTests(unittest.TestCase):
 
         self.assertRegex(workflow, re.compile(r"skip-existing:\s*true"))
 
+    def test_desktop_prereleases_skip_pypi_publication(self):
+        workflow = (ROOT / ".github" / "workflows" / "pypi.yaml").read_text()
+        publish = workflow.split("  pypi-publish:", 1)[1]
+        self.assertIn("if: github.event_name == 'release' && !github.event.release.prerelease", publish)
+
     def test_dependency_audit_and_dependabot_are_configured(self):
         dependabot = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
         ci = (ROOT / ".github" / "workflows" / "ci.yaml").read_text(encoding="utf-8")
