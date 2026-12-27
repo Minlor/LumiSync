@@ -2,7 +2,7 @@
 
 All notable changes to LumiSync are recorded here.
 
-## Unreleased
+## 1.2.0b1 — 2026-12-27
 
 - Save, rename and switch between named presets in Monitor and Music Sync.
   Applying one keeps your current lights and screen, and all lights use the
