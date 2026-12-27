@@ -219,6 +219,8 @@ class DeviceController(DeviceAdminMixin, QObject):
         # cooldown above; an account-first poll never tried the LAN at all.
         self._lan_failed_keys: set[str] = set()
         self._tuya_task = None
+        self._wiz_busy = False
+        self._wiz_search_snapshot: dict[str, Device] = {}
         self._closing = False
         # LSC/Tuya lights announce their current address on UDP 6667; follow
         # DHCP moves so a stale saved IP never strands commands and sync.
@@ -619,9 +621,10 @@ class DeviceController(DeviceAdminMixin, QObject):
         }
         self._search_pending.update("account:" + account["id"] for account in accounts)
         if has_network:
-            self._search_pending.add("lan")
-            self._search_pending.add("tuya")
+            self._search_pending.update(("lan", "tuya", "wiz"))
             self._search_results["tuya"] = {"available": None, "found": 0, "error": None}
+            self._search_results["wiz"] = {"available": None, "found": 0, "error": None}
+            self._wiz_search_snapshot = {d.mac: d.copy() for d in self.devices if d.transport == "wiz"}
         else:
             # USB lighting (RGB Fusion 2) needs no network. The LAN worker
             # normally reports it; without a network it gets its own search.
@@ -639,7 +642,14 @@ class DeviceController(DeviceAdminMixin, QObject):
             except Exception:
                 callback(None, "The account refresh could not start. Try Find Devices again.")
         if has_network:
-            self._tuya_task = start_task(self._scan_tuya_lan, self._on_tuya_scan_finished)
+            try:
+                self._tuya_task = start_task(self._scan_tuya_lan, self._on_tuya_scan_finished)
+            except Exception:
+                self._on_tuya_scan_finished(None, "Tuya search could not start.")
+            try:
+                start_task(self._scan_wiz_lan, self._on_wiz_scan_finished)
+            except Exception:
+                self._on_wiz_scan_finished(None, "WiZ search could not start.")
             if not self._start_lan_discovery(announce=False):
                 self._search_results["lan"].update(
                     {"available": False, "error": "Search could not be started"}
@@ -1246,7 +1256,7 @@ class DeviceController(DeviceAdminMixin, QObject):
         indexes = [
             index
             for index, device in enumerate(self.devices)
-            if (str(device.get("transport") or "lan").lower() in ("", "lan", "tuya") or is_pc_hardware(device))
+            if (str(device.get("transport") or "lan").lower() in ("", "lan", "tuya", "wiz") or is_pc_hardware(device))
             and not self._is_ble(device)
             and not is_cloud(device)
             and not self._cloud_preferred(device)
@@ -1878,14 +1888,17 @@ class DeviceController(DeviceAdminMixin, QObject):
         lan = summary.get("lan", {})
         bluetooth = summary.get("bluetooth", {})
         tuya = summary.get("tuya", {})
+        wiz = summary.get("wiz", {})
         accounts = summary.get("accounts", {})
         issues = []
         if not lan.get("available"):
-            issues.append("no local network")
+            issues.append("Govee LAN search unavailable" if self._search_has_network else "no local network")
         if not bluetooth.get("available"):
             issues.append("Bluetooth unavailable")
         if tuya and not tuya.get("available"):
             issues.append("Tuya LAN search unavailable")
+        if wiz and not wiz.get("available"):
+            issues.append("WiZ search unavailable. Use Add device with the light’s IP address")
         if accounts.get("errors"):
             issues.append(f"{len(accounts['errors'])} account(s) couldn't refresh")
 
@@ -2041,7 +2054,7 @@ class DeviceController(DeviceAdminMixin, QObject):
         message = "colour correction " + ("on" if enabled else "off")
         # No busy check: the correction does not change the frame size, so a
         # running sync simply sends its next frame with the new setting.
-        return self._set_usb_lighting_option(
+        return self._set_lighting_option(
             index, led_color.COLOR_CORRECTION_FIELD, value, led_color.COLOR_CORRECTION_SRGB,
             message, failure="Could not save the colour correction.", while_busy=True,
         )
@@ -2067,7 +2080,7 @@ class DeviceController(DeviceAdminMixin, QObject):
             message = f"lighting set to {options.zone_count} zones"
         else:
             message = f"lighting set to one colour for the whole {options.noun}"
-        return self._set_usb_lighting_option(
+        return self._set_lighting_option(
             index, options.layout_field, layout, options.layout_whole,
             message, failure="Could not save the lighting layout.", while_busy=False,
         )
@@ -2099,7 +2112,7 @@ class DeviceController(DeviceAdminMixin, QObject):
             self._notify(f"Unknown lighting effect: {effect}", NOTICE_ERROR)
             return False
         # Effects are manual settings, not sync frames: no busy check.
-        return self._set_usb_lighting_option(
+        return self._set_lighting_option(
             index, led_color.EFFECT_FIELD, choice.key, effects.default_effect,
             f"effect set to {choice.name.lower()}", failure="Could not save the lighting effect.", while_busy=True,
         )
@@ -2118,7 +2131,7 @@ class DeviceController(DeviceAdminMixin, QObject):
         if not 1 <= step <= effects.speed_steps:
             self._notify(f"Effect speed must be between 1 and {effects.speed_steps}.", NOTICE_ERROR)
             return False
-        return self._set_usb_lighting_option(
+        return self._set_lighting_option(
             index, led_color.EFFECT_SPEED_FIELD, step, effects.default_speed,
             f"effect speed {step} of {effects.speed_steps}", failure="Could not save the effect speed.",
             while_busy=True,
@@ -2135,7 +2148,7 @@ class DeviceController(DeviceAdminMixin, QObject):
         directions = effects.current.directions
         label = directions[1 if reversed_ else 0].lower() if len(directions) == 2 else (
             "reversed" if reversed_ else "default")
-        return self._set_usb_lighting_option(
+        return self._set_lighting_option(
             index, led_color.EFFECT_REVERSED_FIELD, reversed_, False,
             f"effect direction {label}", failure="Could not save the effect direction.", while_busy=True,
         )
@@ -2148,7 +2161,7 @@ class DeviceController(DeviceAdminMixin, QObject):
         if effects is None:
             return False
         multicolor = bool(multicolor)
-        return self._set_usb_lighting_option(
+        return self._set_lighting_option(
             index, led_color.EFFECT_MULTICOLOR_FIELD, multicolor, False,
             "multicolour " + ("on" if multicolor else "off"), failure="Could not save the multicolour setting.",
             while_busy=True,
@@ -2173,7 +2186,7 @@ class DeviceController(DeviceAdminMixin, QObject):
         enabled = bool(enabled)
         name = option.title[:1].lower() + option.title[1:]
         # A manual setting, not a sync frame: no busy check.
-        return self._set_usb_lighting_option(
+        return self._set_lighting_option(
             index, option.enabled_field, enabled, False,
             f"{name} " + ("on" if enabled else "off"), failure="Could not save the colour setting.",
             while_busy=True,
@@ -2190,7 +2203,7 @@ class DeviceController(DeviceAdminMixin, QObject):
             self._notify("Choose a valid colour.", NOTICE_ERROR)
             return False
         name = option.color_title[:1].lower() + option.color_title[1:]
-        return self._set_usb_lighting_option(
+        return self._set_lighting_option(
             index, option.color_field, color, None,
             f"{name} set to #{color[0]:02X}{color[1]:02X}{color[2]:02X}", failure="Could not save the colour.",
             while_busy=True,
@@ -2220,7 +2233,7 @@ class DeviceController(DeviceAdminMixin, QObject):
             return False
         enabled = bool(enabled)
         device = self._device_at(index)
-        saved = self._set_usb_lighting_option(
+        saved = self._set_lighting_option(
             index, led_color.SYNC_ENABLED_FIELD, enabled, False,
             "Monitor and Music sync " + ("allowed" if enabled else "off"),
             failure="Could not save the sync setting.", while_busy=True,
@@ -2230,7 +2243,7 @@ class DeviceController(DeviceAdminMixin, QObject):
         return saved
 
     def set_lighting_sync_interval_at(self, index: int, interval: str) -> bool:
-        """How often sync may update a device that wears with every change."""
+        """Set the per-device update interval offered by the driver."""
         from ...drivers import led_color
 
         sync = self._sync_options_at(index)
@@ -2240,7 +2253,7 @@ class DeviceController(DeviceAdminMixin, QObject):
         if choice is None:
             self._notify(f"Unknown sync update interval: {interval}", NOTICE_ERROR)
             return False
-        return self._set_usb_lighting_option(
+        return self._set_lighting_option(
             index, led_color.SYNC_INTERVAL_FIELD, choice.key, sync.default_interval,
             f"sync updates {choice.label[0].lower()}{choice.label[1:]}",
             failure="Could not save the sync update interval.", while_busy=True,
@@ -2267,11 +2280,11 @@ class DeviceController(DeviceAdminMixin, QObject):
         except Exception:
             logger.warning("Could not update the saved sync selections", exc_info=True)
 
-    def _set_usb_lighting_option(
+    def _set_lighting_option(
         self, index: int, field: str, value: Any, default: Any, message: str,
         *, failure: str, while_busy: bool,
     ) -> bool:
-        """Save one per-device option of USB lighting and apply it live.
+        """Save a lighting option and refresh pooled hardware in place.
 
         The default value is stored as an absent field, like the zone count
         override. The pooled adapter (shared with a running sync) takes the
@@ -2282,10 +2295,14 @@ class DeviceController(DeviceAdminMixin, QObject):
         if not device:
             return False
         if lighting_options(device) is None:
-            # Layout, colour correction and effects exist for USB lighting drivers only.
             self._notify(OPTION_UNAVAILABLE_MESSAGE, NOTICE_ERROR)
             return False
         busy = self.is_device_busy(device)
+        if device.get("transport") == "wiz" and busy:
+            # WiZ senders own a snapshot of the light and its pacing limit
+            # until Stop. Do not show a saved change as already in effect.
+            self._notify("Stop active output on this WiZ light before changing its sync settings.", NOTICE_ERROR)
+            return False
         if busy and not while_busy:
             self._notify("Finish the current output before changing this device's layout.", NOTICE_ERROR)
             return False
@@ -2299,7 +2316,7 @@ class DeviceController(DeviceAdminMixin, QObject):
         ):
             return False
         self.devices = updated
-        if pool.refresh(updated_device) and not busy and not self._closing:
+        if updated_device.is_local_hardware and pool.refresh(updated_device) and not busy and not self._closing:
             self._reapply_usb_lighting(updated_device)
         self.device_updated.emit(index, dict(updated_device))
         self.devices_discovered.emit(self.devices)
@@ -2342,6 +2359,9 @@ class DeviceController(DeviceAdminMixin, QObject):
             device = self.get_selected_device()
             if not device:
                 self.status_updated.emit("No device selected")
+                return
+            if not is_govee_lan(device):
+                self.status_updated.emit("Razer mode requires a Govee LAN light.")
                 return
 
             self._ensure_server()
@@ -2402,6 +2422,59 @@ class DeviceController(DeviceAdminMixin, QObject):
         self._queue_control(index, "set_brightness", (bounded,), {"brightness": bounded})
 
     # --- Vendor account imports / connection preference -------------------
+
+    @staticmethod
+    def _scan_wiz_lan() -> list[dict] | str:
+        from ...drivers import wiz_lan
+
+        try:
+            return wiz_lan.discover_lights()
+        except wiz_lan.WizError as exc:
+            # Keep the driver's safe guidance instead of the generic account
+            # error that a raised exception would produce in start_task.
+            return str(exc)
+
+    @Slot(object, object)
+    def _on_wiz_scan_finished(self, found, error) -> None:
+        if self._closing or "wiz" not in self._search_pending:
+            return
+        before, self._wiz_search_snapshot = self._wiz_search_snapshot, {}
+        if isinstance(found, str):
+            error, found = found, []
+        elif error:
+            error = "WiZ search failed. Try adding the light by IP address."
+        result = self._search_results["wiz"]
+        result.update(available=not bool(error), error=error)
+        try:
+            # Only verified replies reach here. Count each physical light
+            # once, even when its address cannot be changed during a command.
+            replies = {
+                light["mac"]: light for light in found or ()
+                if isinstance(light, dict) and light.get("transport") == "wiz"
+                and light.get("ip") and light.get("mac") and light["mac"] == light.get("device_id")
+            }
+            result["found"] = len(replies)
+            current = {d.mac: d for d in self.devices if d.transport == "wiz"}
+            # Respect manual adds, edits and removals during the broadcast.
+            updates = []
+            for mac, light in replies.items():
+                saved = current.get(mac)
+                if saved != before.get(mac) or (saved and self.is_device_busy(saved)):
+                    continue
+                if saved is None:
+                    light = dict(light, name=self._wiz_default_name(mac))
+                updates.append(light)
+            if updates:
+                merged = devices.merge_discovered_devices(self.devices, updates)
+                if merged != self.devices:
+                    self._store.write({"devices": merged})
+                    self.devices = merged
+                    self.devices_discovered.emit(self.devices)
+        except Exception as exc:
+            result["error"] = "Could not save the WiZ search results."
+            self._report_settings_failure(exc, result["error"])
+        finally:
+            self._finish_search_transport("wiz")
 
     @staticmethod
     def _scan_tuya_lan() -> list[dict]:

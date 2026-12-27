@@ -1,5 +1,6 @@
 """Latest-frame sender: slow transports must not throttle fast ones."""
 
+import threading
 import time
 import unittest
 
@@ -38,6 +39,32 @@ class LatestFrameSenderTests(unittest.TestCase):
         self.assertFalse(sender.alive)
         sender.submit([(1, 2, 3)])
         self.assertEqual(sent, [])
+
+    def test_stop_interrupts_pacing_and_discards_waiting_colour(self):
+        sent = []
+        pacing = threading.Event()
+        calls = 0
+
+        def clock():
+            nonlocal calls
+            calls += 1
+            if calls == 3:  # Reading the deadline before the second write.
+                pacing.set()
+            return time.monotonic()
+
+        sender = LatestFrameSender(sent.append, max_hz=0.5, clock=clock)
+        try:
+            sender.submit([(9, 0, 0)])
+            deadline = time.monotonic() + 2
+            while not sender.sent_count and time.monotonic() < deadline:
+                time.sleep(0.005)
+            sender.submit([(0, 0, 9)])
+            self.assertTrue(pacing.wait(1))
+            sender.close(timeout=0.3)
+            self.assertFalse(sender.alive)
+            self.assertEqual(sent, [[(9, 0, 0)]])
+        finally:
+            sender.close()
 
     def test_send_failures_are_reported_without_stopping_the_stream(self):
         frames = []

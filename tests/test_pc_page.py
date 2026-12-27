@@ -278,11 +278,12 @@ class ScanThisPcTests(_QtCase):
         with patch.object(controller, "_start_lan_discovery") as lan, \
                 patch.object(controller, "_start_ble_scan") as ble, \
                 patch.object(controller, "_scan_tuya_lan") as tuya, \
+                patch.object(controller, "_scan_wiz_lan") as wiz, \
                 patch.object(controller, "get_accounts") as accounts, \
                 patch.object(controller._store, "save"), \
                 patch("lumisync.gui.controllers.device_controller.start_task", side_effect=start):
             started = controller.scan_local_hardware()
-        for network_search in (lan, ble, tuya, accounts):
+        for network_search in (lan, ble, tuya, wiz, accounts):
             network_search.assert_not_called()
         return started, actions
 

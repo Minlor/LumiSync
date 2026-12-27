@@ -51,12 +51,14 @@ class FakePortal:
         self.deny = deny
         self.reject_tokens = reject_tokens
         self.gate = gate
+        self.entered = threading.Event()
         self.started_with = []
         self.remotes = 0
         self.closed = 0
 
     def start(self, restore_token, cancelled):
         self.started_with.append(restore_token)
+        self.entered.set()
         if self.gate is not None:
             while not self.gate.wait(0.01):
                 if cancelled():
@@ -78,8 +80,9 @@ class FakePortal:
 class FakeReader:
     instances = []
 
-    def __init__(self, fd, stream, fps):
+    def __init__(self, fd, stream, fps, *, gl=False):
         self.fd, self.stream, self.fps = fd, stream, fps
+        self.gl = gl
         self.slot = wc.LatestFrame()
         self.started = False
         self.stopped = False
@@ -180,11 +183,25 @@ class PipelineTests(unittest.TestCase):
     def test_pipeline_drops_to_the_sync_rate_before_scaling_and_converting(self):
         description = wc.pipeline_description(7, STREAM, 45, "appsink name=sink")
         self.assertTrue(description.startswith("pipewiresrc fd=7 path=43 "))
+        self.assertNotIn("glupload", description)
         self.assertLess(description.index("videorate"), description.index("videoscale"))
         self.assertLess(description.index("videoscale"), description.index("videoconvert"))
         self.assertIn("max-rate=45", description)
         self.assertIn("format=RGB,width=320,height=180", description)
         self.assertTrue(description.endswith("! appsink name=sink"))
+
+    def test_gl_pipeline_scales_before_downloading_and_keeps_the_rgb_output(self):
+        for sink in ("appsink name=sink", "fdsink fd=1 sync=false"):
+            description = wc.pipeline_description(7, STREAM, 45, sink, gl=True)
+            self.assertIn("videorate drop-only=true max-rate=45 ! glupload ! glcolorconvert ! glcolorscale", description)
+            self.assertIn(
+                "video/x-raw(memory:GLMemory),format=RGBA,texture-target=2D,width=320,height=180,"
+                "pixel-aspect-ratio=1/1 ! gldownload ! video/x-raw,format=RGBA ! videoconvert",
+                description,
+            )
+            self.assertTrue(description.endswith(
+                f"video/x-raw,format=RGB,width=320,height=180,pixel-aspect-ratio=1/1 ! {sink}"
+            ))
 
     def test_parse_streams_reads_jeepney_variants(self):
         raw = ("a(ua{sv})", [(43, {"size": ("(ii)", (2560, 1440)), "source_type": ("u", 1)}), (44, {})])
@@ -277,6 +294,24 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(int(second.grab()[0, 0, 0]), 5)
         self.assertEqual(portal.started_with, [None], "no second share dialog")
         self.assertEqual(portal.remotes, 2, "only the PipeWire remote is reopened")
+
+    def test_forgetting_a_screen_discards_an_idle_share_without_starting_another(self):
+        service, portal, store = make_service()
+        first = service.acquire()
+        self.assertFalse(service.forget_screen())
+        self.assertEqual(store.token, "token-2")
+        self.assertEqual(portal.closed, 0)
+        first.close()
+        self.assertTrue(service.forget_screen())
+        self.assertIsNone(store.token)
+        self.assertEqual(portal.closed, 1)
+        self.assertEqual(service.state, wc.IDLE)
+        self.assertEqual(portal.started_with, [None])
+        service.acquire().close()
+        self.assertEqual(portal.started_with, [None, None])
+        service.shutdown()
+        self.assertFalse(service.forget_screen())
+        self.assertEqual(store.token, "token-2")
 
     def test_denied_share_stops_with_a_plain_message_and_asks_again_next_time(self):
         portal = FakePortal(deny=True)
@@ -433,9 +468,125 @@ class ServiceTests(unittest.TestCase):
             service.acquire()
 
 
+class FormatFallbackTests(unittest.TestCase):
+    def service(self, *, gi=False):
+        FakeReader.instances = []
+        self.enterContext(patch.object(wc, "_gi_gstreamer_available", return_value=gi))
+        self.enterContext(patch.object(wc, "_gst_launch_available", return_value=True))
+        self.enterContext(patch.object(wc, "GstAppSinkReader" if gi else "GstLaunchReader", FakeReader))
+        portal, store = FakePortal(), MemoryTokenStore()
+        service = wc.WaylandScreenCast(
+            portal_factory=lambda: portal, token_store=store, thread_factory=InlineThread
+        )
+        self.addCleanup(service.shutdown)
+        return service, portal, store
+
+    def test_format_error_waits_for_start_and_keeps_a_working_gl_reader_on_reopen(self):
+        service, portal, store = self.service()
+        first = service.acquire()
+        reader = FakeReader.instances[-1]
+        self.assertFalse(reader.gl)
+        reader.problem = "streaming stopped, reason not-negotiated (-4)"
+        with self.assertLogs(wc.__name__, level="WARNING"), self.assertRaises(wc.ScreenSharingDenied):
+            first.grab()
+        self.assertEqual(service.message, wc.TRY_GL_MESSAGE)
+        self.assertIsNone(store.token)
+        self.assertEqual(portal.started_with, [None])
+        self.assertEqual(len(FakeReader.instances), 1)
+        first.close()
+        for _ in range(2):
+            handle = service.acquire()
+            reader = FakeReader.instances[-1]
+            self.assertTrue(reader.gl)
+            reader.slot.put(frame(7))
+            self.assertIsNotNone(handle.grab())
+            handle.close()
+        self.assertEqual(portal.started_with, [None, None])
+
+    def test_initial_and_reopened_startup_errors_try_gl_once_then_return_to_standard(self):
+        for reopen in (False, True):
+            with self.subTest(reopen=reopen):
+                service, portal, _ = self.service(gi=True)
+                if reopen:
+                    service.acquire().close()
+                for error, expected in (
+                    ("No more input formats", wc.TRY_GL_MESSAGE),
+                    ("no element glupload", wc.GL_FAILED_MESSAGE),
+                ):
+                    with (
+                        patch.object(FakeReader, "start", side_effect=RuntimeError(error)),
+                        self.assertLogs(wc.__name__, level="WARNING"),
+                    ):
+                        handle = service.acquire()
+                    self.assertEqual(service.message, expected)
+                    self.assertTrue(FakeReader.instances[-1].stopped)
+                    handle.close()
+                service.acquire().close()
+                self.assertEqual([r.gl for r in FakeReader.instances[-3:]], [False, True, False])
+                self.assertEqual(len(portal.started_with), 3)
+
+    def test_other_errors_and_midstream_failures_do_not_enable_gl(self):
+        service, _, _ = self.service()
+        for problem, after_frame in (("target missing", False), ("not-negotiated", True)):
+            handle = service.acquire()
+            reader = FakeReader.instances[-1]
+            if after_frame:
+                reader.slot.put(frame(1))
+                self.assertIsNotNone(handle.grab())
+            reader.problem = problem
+            with self.assertLogs(wc.__name__, level="WARNING"), self.assertRaises(wc.ScreenSharingDenied):
+                handle.grab()
+            handle.close()
+        service.acquire().close()
+        self.assertFalse(any(reader.gl for reader in FakeReader.instances))
+
+
 class ThreadHandOffTests(unittest.TestCase):
     def setUp(self):
         FakeReader.instances = []
+
+    def test_forget_closes_the_retained_share_off_the_calling_thread(self):
+        service, portal, _ = make_service(thread_factory=threading.Thread)
+        self.addCleanup(service.shutdown)
+        first = service.acquire()
+        service._worker.join(2)
+        first.close()
+        closed = threading.Event()
+        closer = []
+
+        def close():
+            closer.append(threading.current_thread())
+            closed.set()
+
+        with patch.object(portal, "close", side_effect=close):
+            self.assertTrue(service.forget_screen())
+            self.assertTrue(closed.wait(2))
+        self.assertIsNot(closer[0], threading.current_thread())
+
+    def test_stopped_reopen_ignores_a_late_format_error(self):
+        service, portal, store = make_service(thread_factory=threading.Thread)
+        self.addCleanup(service.shutdown)
+        first = service.acquire()
+        service._worker.join(2)
+        first.close()
+        entered, resume = threading.Event(), threading.Event()
+        self.addCleanup(resume.set)
+
+        def late_error():
+            entered.set()
+            resume.wait(2)
+            raise RuntimeError("not-negotiated")
+
+        with patch.object(FakeReader, "start", side_effect=late_error):
+            second = service.acquire()
+            self.assertTrue(entered.wait(2))
+            second.close()
+            resume.set()
+            service._worker.join(2)
+        self.assertEqual(service.state, wc.RUNNING)
+        self.assertEqual(store.saved, ["token-2"])
+        self.assertEqual(portal.closed, 0)
+        self.assertTrue(FakeReader.instances[-1].stopped)
 
     def test_acquire_and_grab_never_wait_for_the_dialog(self):
         gate = threading.Event()
@@ -478,11 +629,63 @@ class ThreadHandOffTests(unittest.TestCase):
         latest = handle.grab()
         self.assertEqual(int(latest[0, 0, 0]), 100)
 
+    def test_only_the_last_handle_cancels_a_pending_dialog(self):
+        portal = FakePortal(gate=threading.Event())
+        service, _, store = make_service(portal=portal, thread_factory=threading.Thread)
+        self.addCleanup(service.shutdown)
+        first, second = service.acquire(), service.acquire()
+        self.assertTrue(portal.entered.wait(2))
+        self.assertFalse(service.forget_screen())
+        first.close()
+        self.assertTrue(second.waiting_for_user())
+        second.close()
+        self.assertEqual(service.state, wc.IDLE)
+        service._worker.join(2)
+        self.assertEqual(portal.closed, 1)
+        self.assertEqual(store.saved, [])
+        self.assertEqual(FakeReader.instances, [])
+
+    def test_late_picker_reply_cannot_change_a_restarted_share(self):
+        class LatePortal(FakePortal):
+            def start(self, restore_token, cancelled):
+                # Simulate a reply already on its way when Stop was pressed.
+                return super().start(restore_token, lambda: False)
+
+        for reject in (False, True):
+            with self.subTest(rejected_token=reject):
+                gate = threading.Event()
+                old = LatePortal(gate=gate, reject_tokens=reject)
+                current = FakePortal(grant_token="fresh")
+                store = MemoryTokenStore("saved")
+                service = wc.WaylandScreenCast(
+                    portal_factory=Mock(side_effect=[old, current]),
+                    reader_factory=FakeReader, token_store=store,
+                )
+                self.addCleanup(service.shutdown)
+                self.addCleanup(gate.set)
+                first = service.acquire()
+                worker = service._worker
+                self.assertTrue(old.entered.wait(2))
+                first.close()
+                second = service.acquire()
+                service._worker.join(2)
+                self.assertEqual(service.state, wc.RUNNING)
+                gate.set()
+                worker.join(2)
+                self.assertEqual(old.closed, 1)
+                self.assertEqual(old.started_with, ["saved"])
+                self.assertEqual(old.remotes, 0)
+                self.assertEqual(store.saved, ["fresh"])
+                self.assertEqual(current.closed, 0)
+                self.assertEqual(service.state, wc.RUNNING)
+                second.close()
+
     def test_shutdown_cancels_a_pending_dialog(self):
         gate = threading.Event()
         portal = FakePortal(gate=gate)
         service, _portal, store = make_service(portal=portal, thread_factory=threading.Thread)
         service.acquire()
+        self.assertTrue(portal.entered.wait(2))
         service.shutdown()
         deadline = time.monotonic() + 2
         while portal.closed == 0 and time.monotonic() < deadline:
@@ -759,13 +962,33 @@ class UpFrontCheckTests(unittest.TestCase):
         return page, modes_view
 
     def test_wayland_page_labels_capture_experimental_and_defers_the_screen_choice(self):
-        with patch.multiple(GENERAL, platform="Linux", compositor="wayland"):
+        service, portal, store = make_service(store=MemoryTokenStore("saved"))
+        with (
+            patch.multiple(GENERAL, platform="Linux", compositor="wayland"),
+            patch.object(wc, "service", return_value=service),
+        ):
             page, modes_view = self.monitor_page((True, wc.EXPERIMENTAL_NOTE))
+            messages = []
+            page.controller.status_updated.connect(messages.append)
+            button = page.forget_screen_button
+            self.assertFalse(hasattr(page, "display_combo"))
+            self.assertEqual(button.text(), "Forget screen")
+            self.assertEqual(page.display_card.description_label.text(), modes_view.WAYLAND_DISPLAY_NOTE)
+            with (
+                patch.object(page.controller, "is_syncing", return_value=True),
+                patch.object(page.controller, "get_current_sync_mode", return_value="monitor"),
+            ):
+                page._update_action_states()
+                self.assertFalse(button.isEnabled())
+                button.click()
+                self.assertEqual(store.token, "saved")
+            page._update_action_states()
+            self.assertTrue(button.isEnabled())
+            button.click()
+            self.assertIsNone(store.token)
+            self.assertEqual(portal.started_with, [])
+            self.assertIn("next time", messages[-1])
         self.assertEqual(page._action_hints["monitor"].text(), wc.EXPERIMENTAL_NOTE)
-        self.assertFalse(page.display_combo.isEnabled())
-        self.assertEqual(page.display_combo.count(), 1)
-        self.assertEqual(page.display_combo.currentText(), modes_view.WAYLAND_DISPLAY_ITEM)
-        self.assertEqual(page.display_combo.toolTip(), modes_view.WAYLAND_DISPLAY_NOTE)
 
     def test_wayland_page_without_the_backend_says_what_to_install(self):
         with patch.multiple(GENERAL, platform="Linux", compositor="wayland"):
@@ -775,9 +998,9 @@ class UpFrontCheckTests(unittest.TestCase):
 
     def test_x11_page_keeps_its_display_picker(self):
         with patch.multiple(GENERAL, platform="Linux", compositor="x11"):
-            page, modes_view = self.monitor_page((True, ""))
+            page, _ = self.monitor_page((True, ""))
         self.assertTrue(page.display_combo.isEnabled())
-        self.assertNotEqual(page.display_combo.itemText(0), modes_view.WAYLAND_DISPLAY_ITEM)
+        self.assertFalse(hasattr(page, "forget_screen_button"))
         self.assertEqual(page._action_hints["monitor"].text(), "")
 
 

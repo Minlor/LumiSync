@@ -87,6 +87,11 @@ def fit_led_colors_to_device(
     return utils.resample_colors_to_count(led_colors, segment_count)
 
 
+def supports_led_mapping(device: DeviceLike) -> bool:
+    """WiZ supports slow, whole-light sync only, never zone tests or Razer."""
+    return all(str(device.get(key) or "").lower() != "wiz" for key in ("transport", "type"))
+
+
 def uses_adapter_for_test_colors(device: DeviceLike) -> bool:
     """Whether Test colors drives a light through its adapter, not razer frames.
 
@@ -680,6 +685,12 @@ class LedMappingWidget(QWidget):
             if self.sync_controller and not self.sync_controller.is_syncing():
                 self.sync_controller.close_server()
 
+    def _test_devices(self) -> List[DeviceLike]:
+        # Keep the controller's full selection intact for resuming live sync.
+        if not self.sync_controller:
+            return []
+        return [d for d in self.sync_controller.get_selected_devices() if supports_led_mapping(d)]
+
     def _enable_razer_mode(self) -> None:
         if self._razer_mode_enabled:
             return
@@ -687,7 +698,7 @@ class LedMappingWidget(QWidget):
             if not self.sync_controller:
                 return
 
-            devices = self.sync_controller.get_selected_devices()
+            devices = self._test_devices()
             if not devices:
                 return
 
@@ -708,7 +719,7 @@ class LedMappingWidget(QWidget):
             if not self.sync_controller or self.sync_controller.is_syncing():
                 return
 
-            devices = self.sync_controller.get_selected_devices()
+            devices = self._test_devices()
             if not devices:
                 return
 
@@ -792,7 +803,7 @@ class LedMappingWidget(QWidget):
             return
         try:
             led_colors = self._apply_preview_settings(led_colors)
-            devices = self.sync_controller.get_selected_devices()
+            devices = self._test_devices()
             if not devices:
                 return
 

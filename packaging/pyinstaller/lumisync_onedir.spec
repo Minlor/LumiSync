@@ -130,7 +130,7 @@ hiddenimports += [
 # data files, and dynamic libs so nothing is missing at runtime. soundcard's
 # Linux backend reads pulseaudio.py.h from its package directory at import
 # time, so its data files must ship or music sync fails on Linux AppImages.
-for _pkg in ("bleak", "winrt", "tinytuya", "requests", "certifi", "cryptography",
+for _pkg in ("bleak", "winrt", "tinytuya", "pywizlight", "requests", "certifi", "cryptography",
              "keyring", "qrcode", "tuya_sharing", "paho.mqtt", "soundcard"):
     _d, _b, _h = safe_collect_all(_pkg)
     datas += _d

@@ -646,6 +646,7 @@ class DeviceInspector(QFrame):
         if options is None:
             self._effect_options = None
             self._secondary_color = None
+            self._show_sync_options(None)
             return
         from ...drivers import led_color
 
@@ -716,9 +717,8 @@ class DeviceInspector(QFrame):
             self.sync_interval_row.setVisible(False)
             return
         self.sync_hint.setText(sync.description)
-        blocked = self.sync_switch.blockSignals(True)
+        # The switch uses toggled to reset its knob and accessible state on Cancel.
         self.sync_switch.setChecked(sync.enabled)
-        self.sync_switch.blockSignals(blocked)
         blocked = self.sync_interval_combo.blockSignals(True)
         self.sync_interval_combo.clear()
         for choice in sync.choices:
@@ -733,7 +733,7 @@ class DeviceInspector(QFrame):
         return self._sync_options
 
     def _sync_toggled(self, checked: bool) -> None:
-        if self._index >= 0 and self._sync_options is not None:
+        if self._index >= 0 and self._sync_options is not None and checked != self._sync_options.enabled:
             self.lighting_sync_enabled_changed.emit(self._index, bool(checked))
 
     def _sync_interval_selected(self, _index: int) -> None:
@@ -942,7 +942,9 @@ class DeviceInspector(QFrame):
         elif transport == "usb":
             # USB lighting without a layout option is one colour throughout.
             self.zones_value.setText("Whole device · one colour")
-        elif transport == "tuya" or is_cloud(device):
+        elif transport == "wiz" and cap.supports_streaming:
+            self.zones_value.setText("Whole light · one colour")
+        elif transport in ("tuya", "wiz") or is_cloud(device):
             if cap.supports_segments and cap.segment_count > 1:
                 source = "custom" if device.get("segment_count_override") else "default"
                 self.zones_value.setText(f"{cap.segment_count} zones · {source}")

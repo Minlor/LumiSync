@@ -378,6 +378,29 @@ class _QtCase(unittest.TestCase):
 
 
 class ControllerTests(_QtCase):
+    def test_preset_switched_between_light_writes_changes_both_on_the_next_frame(self):
+        for mode, run in (("monitor", run_monitor), ("music", run_music)):
+            with self.subTest(mode=mode):
+                controller = self.sync()
+                settings = controller.sync_settings
+                settings.update_from(SyncSettings(smoothing=1.0, music_smoothing=1.0, delta_threshold=0))
+                settings.set_brightness(mode, 0.25)
+                controller.save_preset(mode, "Dim")
+                settings.set_brightness(mode, 1.0)
+                stop = threading.Event()
+
+                def switch(count):
+                    if count == 1:
+                        controller.apply_preset(mode, "Dim")
+                    elif count == 2:
+                        stop.set()
+
+                first, second = RecordingAdapter(switch), RecordingAdapter()
+                run(settings, [first, second], stop)
+                self.assertEqual(len(first.frames), 2)
+                self.assertEqual(first.frames[1], processing.apply_brightness(first.frames[0], 0.25))
+                self.assertEqual(first.frames, second.frames)
+
     def test_get_set_reset_and_signal(self):
         controller = self.sync()
         changes = []

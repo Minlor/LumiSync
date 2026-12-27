@@ -321,6 +321,11 @@ class SyncSession:
         return bool(self._keys and self.senders)
 
     def _close_devices(self) -> None:
+        # An in-flight command on one slow bulb must not let other lights
+        # drain their queues while we wait for that bulb to finish.
+        for sender in self.senders.values():
+            if isinstance(sender, streaming.LatestFrameSender):
+                sender.request_stop()
         for sender in self.senders.values():
             try:
                 sender.close()
@@ -649,7 +654,7 @@ class SyncSession:
                         )
                         black_hinted = True
 
-                settings = self.settings
+                settings = self.settings.for_frame()
                 for device, key in self._keys:
                     adapter = self.adapters[key]
                     capabilities = adapter.capabilities
@@ -788,7 +793,6 @@ class SyncSession:
         listening_to: Optional[str] = None
         silent_since: Optional[float] = None
         silence_hinted = False
-        rate_cap = self._device_rate_cap()
 
         for _device, key in self._keys:
             last_output_at[key] = None
@@ -861,22 +865,21 @@ class SyncSession:
                         silence_hinted = True
 
                     bands = audio.spectral_bands(data, AUDIO.sample_rate)
-                    if self.settings.music_auto_gain:
+                    settings = self.settings.for_frame()
+                    if settings.music_auto_gain:
                         bands = system_volume.compensate(
                             bands, volume_probe.linear_gain()
                         )
                         bands = normalizer.process(bands)
-                    # A live edit must not pair new colours with the previous
-                    # palette or change the palette halfway through a group.
-                    palette = self.settings.music_palette
+                    palette = settings.music_palette
                     palette_colors = (
                         artwork_provider.get_colors()
                         if palette == audio.PALETTE_ALBUM_ART
-                        else self.settings.music_palette_colors(palette)
+                        else settings.music_palette_colors(palette)
                     )
 
-                    if active_reaction != self.settings.music_reaction:
-                        active_reaction = self.settings.music_reaction
+                    if active_reaction != settings.music_reaction:
+                        active_reaction = settings.music_reaction
                         renderers.clear()
                         smoothers.clear()
 
@@ -887,13 +890,13 @@ class SyncSession:
                         renderer = renderers.get(key)
                         if renderer is None:
                             renderer = audio.MusicPatternRenderer(
-                                segment_count, self.settings.music_fps
+                                segment_count, settings.music_fps
                             )
                             renderers[key] = renderer
                         frame = renderer.render(
                             bands,
-                            reaction=self.settings.music_reaction,
-                            gain=self.settings.music_gain,
+                            reaction=settings.music_reaction,
+                            gain=settings.music_gain,
                             palette=palette,
                             palette_colors=palette_colors,
                         )
@@ -901,11 +904,11 @@ class SyncSession:
                         smoother = smoothers.get(key)
                         if smoother is None:
                             smoother = processing.ColorSmoother(
-                                self.settings.music_smoothing, segment_count
+                                settings.music_smoothing, segment_count
                             )
                             smoothers[key] = smoother
                         else:
-                            smoother.alpha = self.settings.music_smoothing
+                            smoother.alpha = settings.music_smoothing
 
                         now = time.monotonic()
                         last_out = last_output_at.get(key)
@@ -919,7 +922,7 @@ class SyncSession:
                         # The mode's brightness times this light's own level.
                         adjusted = processing.apply_brightness(
                             frame,
-                            self.settings.frame_brightness("music", device.identity),
+                            settings.frame_brightness("music", device.identity),
                         )
                         self.senders[key].submit(adjusted)
                         last_output_at[key] = now
@@ -975,9 +978,10 @@ class SyncSession:
 
                     self._drain_sender_errors()
                     elapsed = time.monotonic() - frame_start
-                    self._wait(
-                        self._frame_interval(self.settings.music_fps, rate_cap) - elapsed
-                    )
+                    # Beat detection, auto gain and reaction timing advance on
+                    # audio frames. A 2 Hz light must not restrict analysis to
+                    # two short audio windows per second. Senders pace output.
+                    self._wait(self._frame_interval(self.settings.music_fps, None) - elapsed)
 
             except Exception as exc:
                 # Audio-device failures can repeat every frame. Report once,

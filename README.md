@@ -37,6 +37,7 @@ experimental. See [platform support](#platform-support) for details.
 |---------|-------------|
 | **Monitor Sync** | Map screen regions to compatible local lights, with display selection and custom LED layouts |
 | **Music Sync** | Pulse one colour, pick separate colours for bass, mids and treble, or let Auto Director choose a reaction |
+| **[Named presets](#named-sync-presets)** | Save separate Monitor and Music settings and switch between them during sync |
 | **Device controls** | Power, brightness, color and white temperature appear only where supported; switches and plugs get appropriate controls |
 | **Personal accounts** | Govee, Tuya Smart and LSC email/password; Govee API keys; Tuya/Smart Life QR authorization |
 | **Plug metering** | Device-reported watts, volts and amps; monthly energy history and daily readings on supported Tuya/LSC plugs |
@@ -52,6 +53,7 @@ support depends on its firmware, capabilities, and the account's authorization.
 | Family | Transport | Notes |
 |--------|-----------|-------|
 | Govee strips, bulbs and string lights | LAN (UDP), account MQTT, Platform API | LAN for sync, account/API for manual controls. See [sync options for the H7020 and H6672](#troubleshooting) |
+| [WiZ Connected lights](#wiz-connected-lights) (experimental) | Local Wi-Fi (UDP) | Automatic discovery, manual controls and optional one-colour Monitor and Music Sync on RGB models |
 | iDotMatrix panels | Bluetooth LE | Drawing, animations, clock, rotation, countdown, scoreboard; sync uses an ambient colour |
 | LSC / Tuya WiFi lights, switches and plugs | Tuya LAN, personal account or Smart Life QR | LSC/Tuya Smart email/password; authorized local-key import; controls follow the device schema; RGBIC strips (Battletron, wall washers) sync up to 20 colour zones, see below; supported plug metering |
 | Gigabyte RGB Fusion 2 motherboards | USB HID (Windows and Linux; Linux needs a udev rule, see the platform notes) | Found by Find Devices; power, brightness and one colour for the whole board, also as a sync target; verified on the B550 AORUS ELITE (IT5702, `048D:5702`) under Windows and under Linux (WSL2 kernel with USB passthrough; not yet on a native Linux desktop) |
@@ -243,9 +245,19 @@ empty, the app logs a warning and checks only the release's own checksum.
 > On Wayland, choose a screen in the desktop's sharing dialog. Some desktops
 > remember your selection. Users have reported success on [Hyprland](https://github.com/Minlor/LumiSync/issues/5#issuecomment-7570619703)
 > and [KDE Plasma](https://github.com/Minlor/LumiSync/issues/5#issuecomment-7606855889).
-> GNOME still needs testing. If sharing stops before the first frame, start
-> Monitor sync again to choose a screen. See [#5](https://github.com/Minlor/LumiSync/issues/5)
-> for the report from Niri with the GNOME portal.
+> GNOME and [Niri with the GNOME portal](https://github.com/Minlor/LumiSync/issues/5)
+> still need testing. If sharing stops before the first frame, start Monitor
+> Sync again.
+>
+> **Wayland changes since 1.1.0** — To switch screens, stop Monitor Sync,
+> choose **Monitor → Output → Display → Forget screen**, then start again.
+> Stopping while the picker is open cancels the pending request.
+> If prompted to retry with OpenGL, start Monitor Sync again without
+> quitting LumiSync. This uses GStreamer's OpenGL plug-in. Check that
+> `gst-inspect-1.0 glupload` finds the plug-in (`gstreamer1.0-gl` on Ubuntu).
+> If both attempts fail, look for `Wayland capture failed` in **Settings →
+> About → Open logs folder**. Share only the relevant lines after removing
+> personal paths and identifiers.
 >
 > **macOS (experimental, unverified)** uses MSS for screen capture.
 > Install with Python. There is no prebuilt Mac app.
@@ -300,6 +312,57 @@ the GUI writes.
 2. **Select your devices.** Use device cards and the inspector. Find Devices also matches imported Tuya devices to their LAN addresses.
 3. **Control your devices.** Power, brightness, color, white-temperature and meter controls appear where the device supports them.
 4. **Start syncing.** Choose local connections in the device inspector, then open Monitor Sync or Music Sync. Cloud connections offer manual controls.
+
+### Named sync presets
+
+Open **Monitor Sync** or **Music Sync**, adjust the controls, then choose
+**Preset → Save as…** and enter a name. Pick a saved name to apply it,
+even while sync is running. If you see **Edited**, choose the same name
+again to undo your edits, or use **Manage → Update preset** to keep them.
+**Manage** also lets you rename or delete the saved copy.
+
+- **Monitor** saves brightness, boost, smoothing, saturation and gamma correction.
+- **Music** saves brightness, gain, auto gain, smoothing, reaction, palette
+  and custom colours.
+
+Each mode has its own local presets. Switching keeps your lights, display,
+screen sharing permission, LED layout, frame rate and per-light levels.
+It never starts sync on its own.
+
+### WiZ Connected lights
+
+Connect your computer and dimmable WiZ lights to the same local network, then
+choose **Devices → Find devices**. LumiSync checks each responding light's
+identity and controls without changing its output. New lights have a short
+identifier in their names so you can tell identical models apart. Run the
+search again with sync stopped to update addresses and keep your settings.
+
+If your network blocks discovery broadcasts (UDP 38899), use **Devices →
+Add device → WiZ Connected (Wi-Fi)** with the light's IPv4 address. This also
+lets you give a discovered light a name or supply an integration key.
+
+If you use [WiZ verified controls](https://faq.wizconnected.com/hc/en/7-wiz-v2/faq/548-secure-or-disable-local-network-communication/),
+paste the `udp_signing_key` value from the WiZ app's local integration export
+into **Integration key**. Keep the export private. LumiSync uses the system
+credential store and tells you if it can keep the key only for this session.
+Some lights allow status checks even when a command needs a key. If a light
+appears online but rejects changes, add it again with the correct key.
+
+**Experimental sync on RGB lights**
+
+1. Open the light in **Devices**. Under **WiZ lighting**, enable **Monitor
+   and Music sync**. Discovery alone leaves sync off.
+2. Start with **Up to 2 per second**. If the light keeps up, you can try
+   **Up to 4 per second**. Stop sync before changing this setting.
+3. Select the light in **Monitor Sync** or **Music Sync** and press Start.
+   Monitor uses the whole screen's average colour. Music sends a single
+   colour from the current reaction. Both use your per-light brightness.
+
+Black switches the light off and the next colour switches it back on.
+Stopping leaves the last state in place. White-only lights support manual
+controls. LED layouts apply to other compatible lights in the group.
+Discovery and sync have been tested with simulated bulbs. Hardware response
+times and verified controls still need testing on physical lights.
 
 ### Account setup
 
@@ -433,6 +496,9 @@ application setup; review those images for private details before sharing.
 - [ ] Verify Wayland capture on GNOME and retest Niri with the GNOME portal
 - [ ] Verify macOS screen capture on a Mac
 - [x] Basic color control mode
+- [x] Named presets for Monitor and Music Sync
+- [x] WiZ discovery and experimental one-colour sync on RGB lights
+- [ ] Verify WiZ controls on hardware and measure live sync performance
 - [ ] Custom sync algorithms
 - [ ] Plugin system for community extensions
 

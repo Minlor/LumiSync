@@ -231,6 +231,15 @@ wheels = [
 ]
 
 [[package]]
+name = "click"
+version = "8.5.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/45/37/edbf1b0707709013c0cf2e8317e03d97ed29bf4cac709fe328904ae92a38/click-8.5.1.tar.gz", hash = "sha256:9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4", size = 399151, upload-time = "2026-11-06T17:37:01.021Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl", hash = "sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37", size = 126163, upload-time = "2026-11-06T17:36:59.287Z" },
+]
+
+[[package]]
 name = "colorama"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -475,6 +484,7 @@ dependencies = [
     { name = "pycaw", marker = "sys_platform == 'win32'" },
     { name = "pyside6-essentials" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
+    { name = "pywizlight" },
     { name = "qrcode" },
     { name = "requests" },
     { name = "soundcard" },
@@ -510,6 +520,7 @@ requires-dist = [
     { name = "pycaw", marker = "sys_platform == 'win32'", specifier = ">=20230407" },
     { name = "pyside6-essentials", specifier = ">=6.6.0" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=310" },
+    { name = "pywizlight", specifier = ">=0.6.7,<0.7" },
     { name = "qrcode", specifier = ">=8.0" },
     { name = "requests", specifier = ">=2.34.2" },
     { name = "soundcard", specifier = ">=0.4.5" },
@@ -938,6 +949,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/85/9f/01a1a99704853cb63f253eea009390c88e7131c67e66a0a02099a8c917cb/pywin32-ctypes-0.2.3.tar.gz", hash = "sha256:d162dc04946d704503b2edc4d55f3dba5c1d539ead017afa00142c38b9885755", size = 29471, upload-time = "2024-08-14T10:15:34.626Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/de/3d/8161f7711c017e01ac9f008dfddd9410dff3674334c233bde66e7ba65bbf/pywin32_ctypes-0.2.3-py3-none-any.whl", hash = "sha256:8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8", size = 30756, upload-time = "2024-08-14T10:15:33.187Z" },
+]
+
+[[package]]
+name = "pywizlight"
+version = "0.6.7"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "click" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/08/30/e584bf60eb4fd624e0eb2260814393a90fc1385ba76cbfcef494ee19db69/pywizlight-0.6.7.tar.gz", hash = "sha256:797f44e743834835c766e496abf78d6c9c5f13fa1df7c4d345197834c1c378c7", size = 55637, upload-time = "2026-11-04T16:38:23.478Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/57/9c/0c8d0f2f5c94ea4f61958c5b06268c6339ec6b5c70e70664f51594455452/pywizlight-0.6.7-py3-none-any.whl", hash = "sha256:0b8fe18d7b6f1be1b151a9bad381a49244809084c011c6fc9f250a6d3c05f45a", size = 71009, upload-time = "2026-11-04T16:38:22.159Z" },
 ]
 
 [[package]]

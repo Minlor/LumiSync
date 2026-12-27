@@ -67,6 +67,7 @@ class AddDeviceDialog(QDialog):
         self.type_combo.addItem("Govee (LAN / Wi-Fi)", "lan")
         self.type_combo.addItem("iDotMatrix (Bluetooth)", "ble")
         self.type_combo.addItem("LSC / Tuya (Wi-Fi)", "tuya")
+        self.type_combo.addItem("WiZ Connected (Wi-Fi)", "wiz")
         self.type_combo.currentIndexChanged.connect(self._on_type_changed)
         type_form.addRow("Device type:", self.type_combo)
         fields_layout.addLayout(type_form)
@@ -142,22 +143,27 @@ class AddDeviceDialog(QDialog):
         self.remember_key.setChecked(True)
         form.addRow(self.remember_key)
 
+        self.wiz_key_entry = QLineEdit()
+        self.wiz_key_entry.setEchoMode(QLineEdit.EchoMode.Password)
+        self.wiz_key_entry.setPlaceholderText("Optional · 32 hex characters")
+        self.wiz_key_label = QLabel("Integration key:")
+        form.addRow(self.wiz_key_label, self.wiz_key_entry)
+        self.rejected.connect(self.wiz_key_entry.clear)
+
         fields_layout.addLayout(form)
         fields_layout.addStretch(1)
         for control in (self.type_combo, self.ip_entry, self.model_entry, self.mac_entry, self.port_entry,
                         self.ble_address_entry, self.matrix_size_combo, self.tuya_id_entry, self.tuya_key_entry,
-                        self.tuya_version_combo, self.tuya_schema_combo):
+                        self.tuya_version_combo, self.tuya_schema_combo, self.wiz_key_entry):
             label = form.labelForField(control) or type_form.labelForField(control)
             if isinstance(label, QLabel):
                 label.setBuddy(control)
                 control.setAccessibleName(label.text().rstrip(" *:"))
-        self._on_type_changed()
-
         # Status label
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
-        self.status_label.hide()
         layout.addWidget(self.status_label)
+        self._on_type_changed()
 
         layout.addSpacing(10)
 
@@ -185,6 +191,7 @@ class AddDeviceDialog(QDialog):
         self.ble_address_entry.returnPressed.connect(self.validate_and_accept)
         self.tuya_id_entry.returnPressed.connect(self.validate_and_accept)
         self.tuya_key_entry.returnPressed.connect(self.validate_and_accept)
+        self.wiz_key_entry.returnPressed.connect(self.validate_and_accept)
 
     def device_type(self) -> str:
         return self.type_combo.currentData() or "lan"
@@ -206,10 +213,11 @@ class AddDeviceDialog(QDialog):
         is_ble = kind == "ble"
         is_tuya = kind == "tuya"
         is_lan = kind == "lan"
+        is_wiz = kind == "wiz"
 
-        # Govee LAN fields: IP + MAC + port.
+        self.status_label.hide()
         for widget in (self.ip_entry, self.ip_row_label):
-            widget.setVisible(is_lan or is_tuya)  # IP is needed by Tuya too
+            widget.setVisible(is_lan or is_tuya or is_wiz)
         for widget in (
             self.mac_entry,
             self.mac_row_label,
@@ -230,15 +238,26 @@ class AddDeviceDialog(QDialog):
                        self.tuya_schema_combo, self.tuya_schema_label, self.remember_key):
             widget.setVisible(is_tuya)
 
+        self.wiz_key_entry.setVisible(is_wiz)
+        self.wiz_key_label.setVisible(is_wiz)
+        if not is_wiz:
+            self.wiz_key_entry.clear()
+
         placeholder = {
             "ble": "e.g., iDotMatrix 32x32",
             "tuya": "e.g., LSC Smart Bulb",
+            "wiz": "e.g., Desk lamp",
         }.get(kind, "e.g., Govee H6199")
         self.model_entry.setPlaceholderText(placeholder)
 
         descriptions = {
             "ble": "Enter the Bluetooth address printed by or reported for your matrix panel.",
             "tuya": "Enter the local connection details for your LSC or Tuya light.",
+            "wiz": (
+                "Enter the light’s local IP address for manual control. For verified controls, "
+                "paste udp_signing_key from the WiZ app’s local integration export. "
+                "LumiSync saves the key in your system credential store."
+            ),
             "lan": (
                 "Enable LAN Control in Govee Home and enter the light's local IP address. "
                 "Use the model number as the device name for automatic sync settings. "
@@ -266,6 +285,26 @@ class AddDeviceDialog(QDialog):
                 self.show_error("Bluetooth address is required")
                 self.ble_address_entry.setFocus()
                 return
+            self.accept()
+            return
+
+        if self.device_type() == "wiz":
+            from ...drivers import wiz_lan
+
+            try:
+                wiz_lan.validate_ip(self.ip_entry.text().strip())
+            except wiz_lan.WizError as exc:
+                self.show_error(str(exc))
+                self.ip_entry.setFocus()
+                return
+            key = self.wiz_key_entry.text().strip()
+            if key:
+                try:
+                    wiz_lan.validate_key(key)
+                except wiz_lan.WizError as exc:
+                    self.show_error(str(exc))
+                    self.wiz_key_entry.setFocus()
+                    return
             self.accept()
             return
 

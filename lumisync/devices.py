@@ -336,8 +336,9 @@ def _device_keys(raw_device: DeviceLike) -> List[str]:
     if device.mac:
         keys.append(f"mac:{device.mac.lower()}")
 
-    # Gangs share an IP and physical ID, but must never merge into one another.
-    if channel:
+    # Gangs share an IP and physical ID. WiZ lamps of the same model may
+    # trade DHCP addresses. Neither should inherit another device's key.
+    if channel or device.transport == "wiz":
         return keys
     if device.ip and device.model:
         keys.append(f"ip-model:{device.ip.lower()}|{device.model.lower()}")
@@ -421,7 +422,12 @@ def merge_discovered_devices(
             merged.append(copied)
         else:
             existing = merged[matching_index]
-            for key, value in copied.to_dict().items():
+            fields = copied.to_dict()
+            if copied.transport == "wiz" and "wiz_white" in copied:
+                # A fresh WiZ probe can reset previously learned limits to
+                # 2700/6500 K. to_dict omits those defaults on purpose.
+                fields.update(color_temp_min=copied.color_temp_min, color_temp_max=copied.color_temp_max)
+            for key, value in fields.items():
                 if key == "mac" and str(existing.get("mac", "")).casefold() == str(value).casefold():
                     continue  # Preserve saved group identities across case changes.
                 if value is not None:

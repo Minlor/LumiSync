@@ -60,10 +60,15 @@ class LatestFrameSender:
             error, self._last_error = self._last_error, None
             return error
 
-    def close(self, timeout: float = 2.0) -> None:
+    def request_stop(self) -> None:
+        """Discard queued colours and wake a paced sender without waiting for I/O."""
         with self._lock:
             self._closed = True
+            self._frame = None
             self._wake.notify_all()
+
+    def close(self, timeout: float = 2.0) -> None:
+        self.request_stop()
         self._thread.join(timeout)
 
     @property
@@ -85,15 +90,11 @@ class LatestFrameSender:
                     self._wake.wait()
                 if self._closed:
                     return  # drop anything still pending at shutdown
-            delay = self._next_at - self._clock()
-            if delay > 0:
-                # Pace at the device's rate. Frames submitted during the wait
-                # replace one another; only the newest is sent below.
-                time.sleep(delay)
-                with self._lock:
-                    if self._closed:
-                        return
-            with self._lock:
+                # Submissions replace the pending frame without advancing the
+                # deadline. Stop can interrupt even a multi-second interval.
+                delay = self._next_at - self._clock()
+                if delay > 0 and self._wake.wait_for(lambda: self._closed, timeout=delay):
+                    return
                 frame, self._frame = self._frame, None
             if frame is None:
                 continue

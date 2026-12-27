@@ -45,6 +45,8 @@ def connection_name(device) -> str:
         return "Bluetooth"
     if transport == "tuya":
         return "Local Wi-Fi"
+    if transport == "wiz":
+        return "WiZ · Local Wi-Fi"
     if transport == "usb":
         return "Built-in" if is_builtin_hardware(device) else "USB"
     if is_cloud(device):

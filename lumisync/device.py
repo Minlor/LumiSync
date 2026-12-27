@@ -113,6 +113,8 @@ def _transport(data: Mapping[str, Any]) -> str:
         return "ble"
     if kind in ("tuya", "lsc"):
         return "tuya"
+    if kind == "wiz":
+        return "wiz"
     if kind in ("rgb_fusion2", "logitech_hidpp", "lorgar_keyboard"):
         return "usb"
     return "lan"

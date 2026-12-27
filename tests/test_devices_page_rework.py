@@ -136,6 +136,7 @@ class FindDevicesTests(_Base):
             for (_action, completed), (value, error) in zip(tasks[:len(accounts)], results):
                 completed(value, error)
             controller._on_tuya_scan_finished([], None)
+            controller._on_wiz_scan_finished([], None)
             controller._search_results["lan"].update({"available": True, "found": 0})
             controller._finish_search_transport("lan")
             controller._search_results["bluetooth"].update({"available": True, "found": 0})
@@ -356,6 +357,23 @@ class AccountIssueTests(_Base):
         view._on_search_finished({"lan": {"available": True}, "bluetooth": {"available": False}})
         self.assertFalse(view.bluetooth_info_bar.isHidden())
         self.assertEqual(view.bluetooth_info_bar.title(), "Bluetooth is off")
+
+    def test_wiz_replies_count_as_local_and_search_failure_offers_manual_add(self):
+        view = self.view(self.controller())
+        view._linux_firewall_supported = False
+        failed = {"lan": {"available": True, "found": 0}, "wiz": {"available": False}}
+        view._on_search_finished(failed)
+        self.assertFalse(view.wiz_info_bar.isHidden())
+        self.assertIn("Add device", view.wiz_info_bar.text_label.text())
+        view.wiz_info_bar.close_button.click()
+        view._on_search_finished(failed)
+        self.assertTrue(view.wiz_info_bar.isHidden())
+        for available in (True, False):
+            view._on_search_finished({"lan": {"available": available, "found": 0},
+                                      "wiz": {"available": True, "found": 1}})
+            self.assertTrue(view.network_info_bar.isHidden())
+            self.assertTrue(view.wiz_info_bar.isHidden())
+            self.assertFalse(view._lan_found_nothing)
 
 
 class AccountsDialogTests(_Base):

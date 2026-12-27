@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+from copy import copy
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, Mapping
 
@@ -69,7 +70,9 @@ def _custom_colors(value: Any, fallback: tuple[audio.RGB, ...]) -> tuple[audio.R
 def _coerce_float(value: Any, fallback: float, low: float, high: float) -> float:
     try:
         result = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+    if not math.isfinite(result):
         return fallback
     return max(low, min(high, result))
 
@@ -292,6 +295,23 @@ class SyncSettings:
 
     def copy(self) -> "SyncSettings":
         return SyncSettings(**asdict(self))
+
+    def for_frame(self) -> "SyncSettings":
+        """Use one set of controls for all lights on this frame.
+
+        Colours are tuples and per-light levels are replaced on edit, so a
+        shallow snapshot avoids copying the whole inventory on every tick.
+        """
+        return copy(self)
+
+    def apply_tuning(self, values: Mapping[str, Any]) -> None:
+        """Validate the selected controls, then publish them in one update."""
+        validated = self.from_mapping(values, fallback=self)
+        changes = {
+            key: getattr(validated, key) for key in values
+            if key in SYNC_SETTINGS_KEYS and key not in ("monitor_display", "device_brightness")
+        }
+        vars(self).update(changes)
 
     def update_from(self, other: "SyncSettings") -> None:
         """Copy values into this instance so running workers see live edits.

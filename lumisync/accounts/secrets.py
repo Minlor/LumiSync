@@ -28,7 +28,7 @@ CHUNK_SIZE = 1000
 # Bounds a part count read from a header and the probe for leftover parts.
 MAX_PARTS = 64
 _HEADER_MARK = "__lumisync_vault__"
-_KINDS = ("account", "vendor-app", "tuya-local")
+_KINDS = ("account", "vendor-app", "tuya-local", "wiz-local")
 
 
 def _logger():

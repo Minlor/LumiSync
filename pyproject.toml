@@ -34,6 +34,7 @@ dependencies = [
   # device family out of the box (no optional extras to remember).
   "bleak>=0.22.0",       # iDotMatrix pixel panels (Bluetooth LE)
   "tinytuya>=1.13.0",    # LSC / Tuya WiFi lights (local protocol)
+  "pywizlight>=0.6.7,<0.7",  # WiZ Connected lights (local protocol)
   "requests>=2.34.2",   # authenticated vendor APIs (TLS verified)
   "certifi>=2026.10.18", # TLS certificate bundle (audited floor)
   "urllib3>=2.8.0",     # requests transport (audited floor)
@@ -108,6 +109,7 @@ include = [
   "lumisync/drivers/tuya_aoi.py",
   "lumisync/drivers/tuya_lan.py",
   "lumisync/drivers/tuya_presence.py",
+  "lumisync/drivers/wiz_lan.py",
   "lumisync/accounts/govee.py",
   "lumisync/accounts/http.py",
   "lumisync/accounts/manager.py",

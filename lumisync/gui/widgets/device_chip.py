@@ -75,6 +75,8 @@ def light_summary(device: Dict[str, Any]) -> str:
         cap = capabilities_for_device(device)
         if transport == "ble" or cap.is_matrix:
             parts.append(str(device.get("matrix_size") or "32x32").replace("x", "×"))
+        elif transport == "wiz" and cap.supports_streaming:
+            parts.append(f"One colour · experimental · up to {cap.max_update_hz:g} updates per second")
         elif is_local_hardware(device):
             # Whole board or device: one colour, no count. Per zone: the zones.
             if cap.segment_count > 1:

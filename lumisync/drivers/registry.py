@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Tuple
 
 from ..device import DeviceLike
@@ -31,13 +32,17 @@ def is_rgb_fusion(device: Any) -> bool:
 
 
 def lighting_options(device: Any):
-    """The per-device lighting options a USB lighting descriptor has, or None.
+    """The per-device lighting options a descriptor has, or None.
 
     Each driver describes its own (``lighting_options(device)``): which
     options exist (colour correction, layout, built-in effects), their
     descriptor fields and labels. Other devices have none.
     """
     kind = _type(device)
+    if kind == "wiz" or (isinstance(device, Mapping) and device.get("transport") == "wiz"):
+        from . import wiz_lan
+
+        return wiz_lan.lighting_options(device)
     if kind == LOGITECH_HIDPP_TYPE:
         from . import logitech_hidpp
 
@@ -84,10 +89,11 @@ def local_hardware_presence(device: DeviceLike) -> Tuple[bool, str]:
 SUPPORTED_TRANSPORTS = frozenset({
     "", "lan", "govee", "govee_lan",
     "govee_cloud", "govee_account", "tuya_cloud",
-    "ble", "tuya", "usb",
+    "ble", "tuya", "usb", "wiz",
 })
 _TYPES_WITH_ADAPTERS = frozenset({
-    "idotmatrix", "idotmatrix_ble", "tuya", "lsc", LOGITECH_HIDPP_TYPE, LORGAR_KEYBOARD_TYPE, RGB_FUSION_TYPE, ASUS_LAPTOP_TYPE,
+    "idotmatrix", "idotmatrix_ble", "tuya", "lsc", "wiz",
+    LOGITECH_HIDPP_TYPE, LORGAR_KEYBOARD_TYPE, RGB_FUSION_TYPE, ASUS_LAPTOP_TYPE,
 })
 
 
@@ -122,6 +128,10 @@ def create_adapter(device: DeviceLike, server=None) -> TransportAdapter:
         from .tuya_lan import TuyaLightAdapter
 
         return TuyaLightAdapter(device)
+    if transport == "wiz" or kind == "wiz":
+        from .wiz_lan import WizLightAdapter
+
+        return WizLightAdapter(device)
     if kind == LOGITECH_HIDPP_TYPE:
         from .logitech_hidpp import LogitechHidppAdapter
 
@@ -164,12 +174,7 @@ def capabilities_for_device(device: DeviceLike):
         from .gigabyte_fusion import GigabyteFusionAdapter
 
         return GigabyteFusionAdapter.capabilities_for(device)
-    if transport in ("", "lan", "govee", "govee_lan") and kind not in (
-        "idotmatrix",
-        "idotmatrix_ble",
-        "tuya",
-        "lsc",
-    ):
+    if transport in ("", "lan", "govee", "govee_lan") and kind not in _TYPES_WITH_ADAPTERS:
         return GoveeLanAdapter.capabilities_for(device)
     return create_adapter(device).capabilities
 
@@ -182,7 +187,7 @@ def is_govee_lan(device: DeviceLike) -> bool:
     """Whether :func:`create_adapter` drives this descriptor with the Govee LAN adapter.
 
     Only those lights have a sync stream choice (razer, one colour, ptReal);
-    cloud, Bluetooth, Tuya and USB lighting have their own drivers.
+    cloud, Bluetooth, Tuya, WiZ and USB lighting have their own drivers.
     """
     try:
         transport = str(device.get("transport") or "").strip().lower()

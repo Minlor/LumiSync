@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, Signal
 
 from ..app_settings import app_settings
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 from ... import connection
 from ...config.options import GENERAL
 from ...drivers.registry import capabilities_for_device, is_cloud
-from ...sync import audio
+from ...sync import audio, wayland_capture
 from ..controllers.device_controller import DeviceController
 from ..controllers.sync_controller import SyncController, display_pixel_size
 from ..theme import qcolor
@@ -39,17 +39,15 @@ from ..widgets.color_flyout import ColorSwatchButton, hex_name, remember_recent_
 from ..widgets.device_chip import DeviceChipStrip, device_id, light_icon
 from ..widgets.elided_label import ElidedLabel
 from ..widgets.fluent import FluentIcon, svg_pixmap
-from ..widgets.led_mapping_widget import LedMappingWidget
+from ..widgets.led_mapping_widget import LedMappingWidget, supports_led_mapping
 from ..widgets.product_controls import ProductComboBox, ProductSlider, ToggleSwitch
 from ..widgets.settings_card import CARD_PADDING, SettingsCard, SettingsExpander, SettingsGroup
+from ..widgets.sync_preset_card import SyncPresetCard
 
 
 ACCENT_ON = "#08101F"
 SELECT_LIGHT_HINT = "Select at least one light to start."
-WAYLAND_DISPLAY_ITEM = "Chosen when sharing starts"
-WAYLAND_DISPLAY_NOTE = (
-    "On Wayland your desktop's screen-sharing dialog chooses the screen"
-)
+WAYLAND_DISPLAY_NOTE = "Forget the saved screen to choose another when you next start Monitor Sync."
 
 
 def _sharing_dialog_picks_screen() -> bool:
@@ -531,15 +529,14 @@ class ModesView(QWidget):
                 for column in range(count):
                     self._reaction_grid.setColumnStretch(column, 1 if column < columns else 0)
 
-    def _build_monitor_group(self) -> QWidget:
-        group = self._section()
-        layout = group.layout()
-        assert isinstance(layout, QVBoxLayout)
-        self._panel_title(layout, "Monitor Sync")
+    def _build_display_card(self) -> SettingsCard:
+        if _sharing_dialog_picks_screen():
+            self.forget_screen_button = QPushButton("Forget screen")
+            self.forget_screen_button.setAccessibleName("Forget screen")
+            self.forget_screen_button.setToolTip(WAYLAND_DISPLAY_NOTE)
+            self.forget_screen_button.clicked.connect(self._forget_screen)
+            return SettingsCard("screen.svg", "Display", WAYLAND_DISPLAY_NOTE, self.forget_screen_button)
 
-        self.monitor_chips, self.monitor_group_button = self._build_lights_section("monitor", layout)
-
-        output = SettingsGroup("Output")
         self.display_combo = ProductComboBox()
         self.display_combo.setAccessibleName("Display to mirror")
         self.display_combo.setToolTip("The screen whose colors are sent to the lights")
@@ -555,20 +552,28 @@ class ModesView(QWidget):
         index = self.display_combo.findData(saved_display)
         if index >= 0:
             self.display_combo.setCurrentIndex(index)
-        display_description = "The screen whose colors are sent to the lights"
-        if _sharing_dialog_picks_screen():
-            # On Wayland the desktop's sharing dialog chooses the screen; a
-            # working picker here would only pretend to.
-            self.display_combo.clear()
-            self.display_combo.addItem(WAYLAND_DISPLAY_ITEM, saved_display)
-            self.display_combo.setEnabled(False)
-            self.display_combo.setToolTip(WAYLAND_DISPLAY_NOTE)
-            display_description = WAYLAND_DISPLAY_NOTE
         self.display_combo.currentIndexChanged.connect(self._on_display_changed)
-        self.display_card = output.add_card(SettingsCard(
-            "screen.svg", "Display", display_description,
-            self.display_combo,
-        ))
+        return SettingsCard("screen.svg", "Display", self.display_combo.toolTip(), self.display_combo)
+
+    def _forget_screen(self) -> None:
+        if wayland_capture.service().forget_screen():
+            notify_user(self, "Screen forgotten. Choose a screen next time you start Monitor Sync.")
+        else:
+            notify_user(self, "Wait for Monitor Sync to stop, then try again.")
+
+    def _build_monitor_group(self) -> QWidget:
+        group = self._section()
+        layout = group.layout()
+        assert isinstance(layout, QVBoxLayout)
+        self._panel_title(layout, "Monitor Sync")
+
+        self.monitor_chips, self.monitor_group_button = self._build_lights_section("monitor", layout)
+        if hasattr(self.controller, "preset_names"):
+            self.monitor_presets = SyncPresetCard(self.controller, "monitor")
+            layout.addWidget(self.monitor_presets)
+
+        output = SettingsGroup("Output")
+        self.display_card = output.add_card(self._build_display_card())
 
         self.monitor_brightness_slider = ProductSlider(Qt.Orientation.Horizontal)
         self.monitor_brightness_slider.setRange(10, 100)
@@ -612,7 +617,7 @@ class ModesView(QWidget):
         self.monitor_zones_button.clicked.connect(
             lambda: self._adjust_zones_for_strip(self.monitor_chips)
         )
-        output.add_card(SettingsCard(
+        self.monitor_zones_card = output.add_card(SettingsCard(
             "zones.svg", "Zones", "How many LED zones the selected lights have",
             self.monitor_zones_button,
         ))
@@ -646,6 +651,9 @@ class ModesView(QWidget):
         self._panel_title(layout, "Music Sync")
 
         self.music_chips, self.music_group_button = self._build_lights_section("music", layout)
+        if hasattr(self.controller, "preset_names"):
+            self.music_presets = SyncPresetCard(self.controller, "music")
+            layout.addWidget(self.music_presets)
 
         reaction_group = SettingsGroup("Reaction")
         current_reaction = self.controller.get_music_reaction()
@@ -836,7 +844,7 @@ class ModesView(QWidget):
         self.music_zones_button.clicked.connect(
             lambda: self._adjust_zones_for_strip(self.music_chips)
         )
-        output.add_card(SettingsCard(
+        self.music_zones_card = output.add_card(SettingsCard(
             "zones.svg", "Zones", "How many LED zones the selected lights have",
             self.music_zones_button,
         ))
@@ -857,6 +865,9 @@ class ModesView(QWidget):
         self.controller.sync_stopped.connect(self._on_sync_state_changed)
         self.controller.sync_stopped.connect(self._start_pending_mapping_test)
         self.controller.brightness_changed.connect(self._on_brightness_changed)
+        preset_signal = getattr(self.controller, "preset_applied", None)
+        if preset_signal is not None:
+            preset_signal.connect(self._on_preset_applied)
         boost_signal = getattr(self.controller, "monitor_boost_changed", None)
         if boost_signal is not None:
             boost_signal.connect(self._on_monitor_boost_changed)
@@ -914,9 +925,20 @@ class ModesView(QWidget):
 
     def _refresh_account_note(self, inventory: List[Dict[str, Any]]) -> None:
         hidden = account_only_lights(inventory)
-        text = account_only_note(hidden)
+        notes = [account_only_note(hidden)] if hidden else []
+        wiz = [
+            device for device in inventory
+            if device.get("transport") == "wiz" and not capabilities_for_device(device).supports_streaming
+        ]
+        if any(device.get("wiz_rgb") is True for device in wiz):
+            notes.append(
+                "For experimental WiZ sync, open the RGB light in Devices and turn on Monitor and Music sync."
+            )
+        if any(device.get("wiz_rgb") is not True for device in wiz):
+            notes.append("White-only WiZ lights support manual control in Devices.")
+        text = "\n".join(notes)
         names = "\n".join(
-            str(device.get("name") or device.get("model") or "Light") for device in hidden
+            str(device.get("name") or device.get("model") or "Light") for device in hidden + wiz
         )
         for note in self._account_notes.values():
             note.setText(text)
@@ -932,10 +954,17 @@ class ModesView(QWidget):
             testing = self._mapping_expanded and self.led_mapping_widget.is_testing()
             if testing:
                 self.led_mapping_widget.stop_test_mode_if_active()
-            if not ids and self._mapping_expanded:
-                self._sync_was_running = False
-                self._sync_mode_before = None
+            selected = self.monitor_chips.selected_devices()
+            if self._mapping_expanded and self._sync_mode_before == "monitor":
+                self._paused_devices = selected
+            if self._mapping_expanded and not any(map(supports_led_mapping, selected)):
+                if not selected:
+                    self._sync_was_running = False
+                    self._sync_mode_before = None
                 self._toggle_led_mapping()
+                self._refresh_led_mapping_zone_count()
+                self._update_action_states()
+                return
             self._refresh_led_mapping_zone_count()
             if testing and self._mapping_expanded:
                 self.led_mapping_widget.start_test_mode_if_not_active()
@@ -969,12 +998,10 @@ class ModesView(QWidget):
 
     def _update_action_states(self) -> None:
         """Disable actions that cannot succeed without a target device."""
-        monitor_ready = bool(
-            self.monitor_chips.selected_devices()
-        ) if hasattr(self, "monitor_chips") else False
-        music_ready = bool(
-            self.music_chips.selected_devices()
-        ) if hasattr(self, "music_chips") else False
+        monitor_targets = self.monitor_chips.selected_devices() if hasattr(self, "monitor_chips") else []
+        music_targets = self.music_chips.selected_devices() if hasattr(self, "music_chips") else []
+        monitor_ready = bool(monitor_targets)
+        music_ready = bool(music_targets)
         running = self.controller.is_syncing()
         current_mode = self.controller.get_current_sync_mode() if running else None
         no_target = "Select at least one light first"
@@ -999,9 +1026,14 @@ class ModesView(QWidget):
                 # instead of failing after the lights switched mode.
                 enabled=current_mode == "monitor" or (monitor_ready and capture_ok),
             )
-            self.monitor_zones_button.setEnabled(monitor_ready)
-            self.mapping_toggle_button.setEnabled(monitor_ready)
+            layout_ready = any(map(supports_led_mapping, monitor_targets))
+            self.monitor_zones_card.setVisible(not monitor_ready or layout_ready)
+            self.led_layout_expander.setVisible(not monitor_ready or layout_ready)
+            self.monitor_zones_button.setEnabled(layout_ready)
+            self.mapping_toggle_button.setEnabled(layout_ready)
             self.monitor_group_button.setEnabled(monitor_ready)
+            if hasattr(self, "forget_screen_button"):
+                self.forget_screen_button.setEnabled(current_mode != "monitor")
             self.monitor_start_button.setToolTip(
                 "Stop monitor sync" if current_mode == "monitor"
                 else capture_reason if not capture_ok
@@ -1028,7 +1060,9 @@ class ModesView(QWidget):
                 danger=current_mode == "music",
                 enabled=current_mode == "music" or music_ready,
             )
-            self.music_zones_button.setEnabled(music_ready)
+            zones_ready = any(map(supports_led_mapping, music_targets))
+            self.music_zones_card.setVisible(not music_ready or zones_ready)
+            self.music_zones_button.setEnabled(zones_ready)
             self.music_group_button.setEnabled(music_ready)
             self.music_start_button.setToolTip(
                 "Stop music sync" if current_mode == "music"
@@ -1133,7 +1167,10 @@ class ModesView(QWidget):
             for device in selected_devices
             if device
         ]
-        segment_count = connection.get_segment_count(selected_devices[0])
+        first = next((device for device in selected_devices if supports_led_mapping(device)), None)
+        if first is None:
+            return
+        segment_count = connection.get_segment_count(first)
         self.led_mapping_widget.set_mapping_context(segment_count, aspect_ratio)
 
     def _monitor_aspect_ratio(self) -> float:
@@ -1174,9 +1211,9 @@ class ModesView(QWidget):
             self.controller.status_updated.emit("Zone settings are unavailable.")
             return
 
-        selected_devices = strip.selected_devices()
+        selected_devices = [device for device in strip.selected_devices() if supports_led_mapping(device)]
         if not selected_devices:
-            notify_user(self, "Select at least one light first.")
+            notify_user(self, "Select a light with adjustable zones first.")
             return
 
         current_count = connection.get_segment_count(selected_devices[0])
@@ -1224,8 +1261,8 @@ class ModesView(QWidget):
         )
 
     def _toggle_led_mapping(self) -> None:
-        if not self._mapping_expanded and not self.monitor_chips.selected_devices():
-            notify_user(self, "Select at least one light before opening the LED layout.")
+        if not self._mapping_expanded and not any(map(supports_led_mapping, self.monitor_chips.selected_devices())):
+            notify_user(self, "Select a light with LED zones before opening the layout.")
             self._sync_mapping_button()
             return
         self._mapping_expanded = not self._mapping_expanded
@@ -1268,10 +1305,12 @@ class ModesView(QWidget):
 
     def _on_music_reaction_changed(self, reaction: str) -> None:
         self.controller.set_music_reaction(reaction)
+        self._show_music_reaction(reaction)
+
+    def _show_music_reaction(self, reaction: str) -> None:
         self.music_reaction_buttons[reaction].setChecked(True)
-        blocked = self.music_reaction_combo.blockSignals(True)
-        self.music_reaction_combo.setCurrentIndex(self.music_reaction_combo.findData(reaction))
-        self.music_reaction_combo.blockSignals(blocked)
+        with QSignalBlocker(self.music_reaction_combo):
+            self.music_reaction_combo.setCurrentIndex(self.music_reaction_combo.findData(reaction))
         self.music_reaction_description.setText(
             audio.REACTION_DESCRIPTIONS.get(
                 reaction,
@@ -1380,14 +1419,17 @@ class ModesView(QWidget):
         if palette:
             palette = str(palette)
             self.controller.set_music_palette(palette)
-            description = audio.PALETTE_DESCRIPTIONS.get(
-                palette,
-                audio.PALETTE_DESCRIPTIONS[audio.PALETTE_RGB],
-            )
-            self.music_palette_description.setText(description)
-            self.music_palette_combo.setToolTip(description)
-            self.music_palette_combo.setAccessibleDescription(description)
-            self._refresh_music_colors(palette)
+            self._show_music_palette(palette)
+
+    def _show_music_palette(self, palette: str) -> None:
+        description = audio.PALETTE_DESCRIPTIONS.get(
+            palette,
+            audio.PALETTE_DESCRIPTIONS[audio.PALETTE_RGB],
+        )
+        self.music_palette_description.setText(description)
+        self.music_palette_combo.setToolTip(description)
+        self.music_palette_combo.setAccessibleDescription(description)
+        self._refresh_music_colors(palette)
 
     def _refresh_music_colors(self, palette: str) -> None:
         editable = palette in (audio.PALETTE_SOLID, audio.PALETTE_CUSTOM)
@@ -1427,17 +1469,34 @@ class ModesView(QWidget):
         self.music_brightness_label.setText(f"{value}%")
 
     def _on_music_auto_gain_toggled(self, enabled: bool) -> None:
-        self.controller.set_music_auto_gain(enabled)
+        if enabled != self.controller.get_music_auto_gain():
+            self.controller.set_music_auto_gain(enabled)
+
+    def _on_preset_applied(self, mode: str) -> None:
+        if mode != "music" or not hasattr(self, "music_palette_combo"):
+            return
+        self._show_music_reaction(self.controller.get_music_reaction())
+        palette = self.controller.get_music_palette()
+        with QSignalBlocker(self.music_palette_combo):
+            self.music_palette_combo.setCurrentIndex(self.music_palette_combo.findData(palette))
+        self._show_music_palette(palette)
+        self.music_auto_gain_check.setChecked(self.controller.get_music_auto_gain())
 
     def _on_brightness_changed(self, mode: str, value: float) -> None:
         if mode == "monitor" and hasattr(self, "monitor_brightness_slider"):
-            self.monitor_brightness_slider.setValue(int(value * 100))
+            with QSignalBlocker(self.monitor_brightness_slider):
+                self.monitor_brightness_slider.setValue(round(value * 100))
+            self.monitor_brightness_label.setText(f"{value:.0%}")
         elif mode == "music" and hasattr(self, "music_brightness_slider"):
-            self.music_brightness_slider.setValue(int(value * 100))
+            with QSignalBlocker(self.music_brightness_slider):
+                self.music_brightness_slider.setValue(round(value * 100))
+            self.music_brightness_label.setText(f"{value:.0%}")
 
     def _on_monitor_boost_changed(self, value: float) -> None:
         if hasattr(self, "monitor_boost_slider"):
-            self.monitor_boost_slider.setValue(int(round(value * 100)))
+            with QSignalBlocker(self.monitor_boost_slider):
+                self.monitor_boost_slider.setValue(round(value * 100))
+            self.monitor_boost_label.setText(f"{value:.0%}")
 
     # ------------------------------------------------------------------ per-light levels
 

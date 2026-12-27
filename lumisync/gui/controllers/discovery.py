@@ -238,6 +238,9 @@ class DeviceStatusWorker(QObject):
                                 pass
                     elif transport in ("", "lan") and server is not None and device.get("ip"):
                         status = connection.query_status(server, device, timeout=0.45)
+                    elif transport == "wiz":
+                        with create_adapter(device) as adapter:
+                            status = adapter.query_status()
                     elif transport == "tuya":
                         # LSC/Tuya local strips announce on UDP 6667. A fresh
                         # beat proves reachability without any I/O. A missing

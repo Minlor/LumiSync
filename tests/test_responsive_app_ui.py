@@ -15,6 +15,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton, QScrollArea, QWidget
 
 from lumisync.config.options import BRIGHTNESS, GENERAL, SYNC
+from lumisync.groups import make_group
 from lumisync.gui.controllers.sync_controller import SyncController, SYNC_SETTINGS_KEYS
 from lumisync.gui.dialogs.add_device_dialog import AddDeviceDialog
 from lumisync.gui.dialogs.panel_tools_dialog import PanelToolsDialog
@@ -33,6 +34,8 @@ from lumisync.sync import audio
 
 PANEL = {"transport": "ble", "ble_address": "AA:BB:CC:DD:EE:FF", "mac": "AA:BB:CC:DD:EE:FF",
          "model": "Fixture panel", "matrix_size": "32x32", "segment_count": 10}
+WIZ = {"transport": "wiz", "mac": "wiz:123456789abc", "name": "Bedside",
+       "model": "WiZ", "ip": "192.0.2.10", "wiz_rgb": True}
 
 
 class ResponsiveAppUiTests(unittest.TestCase):
@@ -223,6 +226,94 @@ class ResponsiveAppUiTests(unittest.TestCase):
         devices.devices[:] = [dict(PANEL)]
         page._refresh_chip_strips()
         self.assertTrue(note.isHidden())
+
+    def test_wiz_picker_explains_rgb_opt_in_and_white_only_manual_control(self):
+        white = dict(WIZ, mac="wiz:112233445566", name="Hall", wiz_rgb=False,
+                     wiz_white=True, lighting_sync_enabled=True)
+        for mode in ("music", "monitor"):
+            with self.subTest(mode=mode):
+                controller = self.sync()
+                devices = self.devices([dict(PANEL), dict(WIZ), white])
+                page = self.show(ModesView(controller, devices, mode=mode))
+                self.assertEqual(getattr(page, mode + "_chips").row_names(), [PANEL["model"]])
+                self.assertIn("Monitor and Music sync", page.account_only_note.text())
+                self.assertIn("White-only WiZ", page.account_only_note.text())
+                self.assertIn("Bedside", page.account_only_note.toolTip())
+                self.assertIn("Hall", page.account_only_note.toolTip())
+                self.assertNotIn("LAN Control", page.account_only_note.text())
+                messages = []
+                controller.status_updated.connect(messages.append)
+                for light in (WIZ, white):
+                    controller.start_sync(mode, [light])
+                    self.assertIn("manual", messages[-1])
+                    self.assertFalse(controller.is_syncing())
+
+    def test_wiz_opt_in_enables_both_modes_without_zones(self):
+        bulb = dict(WIZ, lighting_sync_enabled=True, lighting_sync_interval="4hz")
+        for mode in ("music", "monitor"):
+            with self.subTest(mode=mode):
+                controller = self.sync()
+                devices = self.devices([dict(WIZ)])
+                page = self.show(ModesView(controller, devices, mode=mode))
+                devices.devices[0] = bulb
+                page._refresh_chip_strips()
+                chips = getattr(page, mode + "_chips")
+                self.assertEqual(chips.row_names(), ["Bedside"])
+                summary = chips.rows()[0].description_label.text()
+                self.assertIn("One colour", summary)
+                self.assertIn("experimental", summary)
+                self.assertIn("4 updates per second", summary)
+                self.assertNotIn("zone", summary)
+                self.assertTrue(page.account_only_note.isHidden())
+                self.assertFalse(getattr(page, mode + "_zones_button").isEnabled())
+                self.assertTrue(getattr(page, mode + "_zones_card").isHidden())
+                if mode == "monitor":
+                    self.assertTrue(page.led_layout_expander.isHidden())
+                    self.assertFalse(page.mapping_toggle_button.isEnabled())
+                self.click(getattr(page, mode + "_start_button"))
+                getattr(controller, "start_" + mode + "_sync").assert_called_once_with([bulb])
+
+    def test_mixed_wiz_group_only_maps_and_tests_strip_then_resumes_both(self):
+        bulb = dict(WIZ, lighting_sync_enabled=True)
+        strip = {"transport": "lan", "mac": "strip", "name": "Strip", "ip": "192.0.2.11",
+                 "model": "H619C", "segment_count_override": 7}
+        devices = self.devices([bulb, strip])
+        devices.get_groups = lambda: [make_group("Desk", devices.devices)]
+        controller = self.sync()
+        page = self.show(ModesView(controller, devices, mode="monitor"))
+        self.assertTrue(page.monitor_chips.apply_group("Desk"))
+        self.app.processEvents()
+        self.assertTrue(page.mapping_toggle_button.isEnabled())
+        self.assertEqual(len(page.led_mapping_widget.get_mapping()), 7)
+        with (
+            patch("lumisync.gui.views.modes_view.QInputDialog.exec", return_value=1),
+            patch("lumisync.gui.views.modes_view.QInputDialog.intValue", return_value=8),
+        ):
+            self.click(page.monitor_zones_button)
+        devices.set_zone_count_at.assert_called_once_with(1, 8)
+
+        controller.server = Mock()
+        controller.is_syncing = Mock(return_value=True)
+        controller.current_sync_mode = "monitor"
+        with (
+            patch("lumisync.gui.widgets.led_mapping_widget.connection.switch_razer") as switch,
+            patch("lumisync.gui.widgets.led_mapping_widget.connection.send_razer_data") as frame,
+            patch("lumisync.gui.widgets.led_mapping_widget.pool.acquire") as acquire,
+            patch("lumisync.gui.widgets.led_mapping_widget.start_task") as task,
+        ):
+            page._toggle_led_mapping()
+            controller.stop_sync.assert_called_once()
+            controller.is_syncing.return_value = False
+            controller.sync_stopped.emit()
+            page.led_mapping_widget._retry_test_start()
+            page._toggle_led_mapping()
+            acquire.assert_not_called()
+            task.assert_not_called()
+        self.assertTrue(switch.called and frame.called)
+        for call in switch.call_args_list + frame.call_args_list:
+            self.assertEqual(call.args[1]["mac"], "strip")
+        resumed = controller.start_monitor_sync.call_args.args[0]
+        self.assertEqual([light["mac"] for light in resumed], [bulb["mac"], "strip"])
 
     def test_opening_layout_waits_for_the_worker_to_release_the_lights(self):
         controller = self.sync()

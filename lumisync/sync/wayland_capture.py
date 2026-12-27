@@ -15,11 +15,10 @@ desktop asks the user which screen to share and hands back a PipeWire stream.
   ``gst-launch-1.0`` child process otherwise (the AppImage cannot import the
   system's PyGObject).
 
-The portal session is opened once per app run and kept while LumiSync runs,
-so the share dialog appears at most once; the ``restore_token`` the portal
-returns is stored with the app's settings so later runs skip the dialog when
-the desktop supports it. The sync loop only ever reads the newest frame: it
-never waits for D-Bus, the dialog or GStreamer.
+A working portal session is reused until the user forgets the screen or
+LumiSync exits. The portal's ``restore_token`` is stored with the app's settings
+so later runs can skip the dialog when the desktop supports it. The sync loop
+only ever reads the newest frame and never waits for the picker.
 """
 
 from __future__ import annotations
@@ -37,6 +36,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Protocol, Tuple
 
 import numpy as np
@@ -74,6 +74,11 @@ STOPPED_MESSAGE = (
     "to share the screen."
 )
 NO_FRAMES_MESSAGE = "No screen frames. Start Monitor sync again and choose a screen."
+TRY_GL_MESSAGE = "Screen format unavailable. Start Monitor sync again to try OpenGL capture."
+GL_FAILED_MESSAGE = (
+    "OpenGL capture failed. Check the GStreamer OpenGL plug-in. "
+    "The next Start uses standard capture."
+)
 MISSING_DBUS_MESSAGE = (
     "Monitor sync on Wayland could not load its D-Bus module (jeepney). "
     "Reinstall LumiSync, or log in to an X11 session for screen sync."
@@ -130,6 +135,14 @@ class Portal(Protocol):
     def open_remote(self) -> int: ...
 
     def close(self) -> None: ...
+
+
+def _close_portal(portal: Optional[Portal]) -> None:
+    if portal is not None:
+        try:
+            portal.close()
+        except Exception:
+            pass
 
 
 def _variant(value: Any) -> Any:
@@ -361,21 +374,29 @@ def frame_size(stream: PortalStream, width: int = TARGET_WIDTH) -> Tuple[int, in
     return width, max(2, height + height % 2)
 
 
-def pipeline_description(fd: int, stream: PortalStream, fps: int, sink: str) -> str:
+def pipeline_description(fd: int, stream: PortalStream, fps: int, sink: str, *, gl: bool = False) -> str:
     """The GStreamer pipeline: drop to the sync rate, then scale and convert.
 
-    ``videorate`` drops surplus frames before any pixel is touched, and
-    scaling happens before the colour conversion so only the small image is
-    converted.
+    ``videorate`` drops surplus frames before any pixel is touched. On a
+    compositor that only offers DMA-BUF, let glupload negotiate the memory
+    type and download only the scaled image.
     """
     width, height = frame_size(stream)
     fps = max(1, min(144, int(fps)))
+    size = f"width={width},height={height},pixel-aspect-ratio=1/1"
+    scale = "videoscale"
+    if gl:
+        scale = (
+            "glupload ! glcolorconvert ! glcolorscale "
+            f"! video/x-raw(memory:GLMemory),format=RGBA,texture-target=2D,{size} "
+            "! gldownload ! video/x-raw,format=RGBA"
+        )
     return (
         # pipewiresrc timestamps its buffers itself.
         f"pipewiresrc fd={int(fd)} path={int(stream.node_id)} "
         f"! videorate drop-only=true max-rate={fps} "
-        "! videoscale ! videoconvert "
-        f"! video/x-raw,format=RGB,width={width},height={height},pixel-aspect-ratio=1/1 "
+        f"! {scale} ! videoconvert "
+        f"! video/x-raw,format=RGB,{size} "
         f"! {sink}"
     )
 
@@ -428,11 +449,14 @@ def _child_environment() -> Dict[str, str]:
 class GstLaunchReader:
     """``gst-launch-1.0`` child writing raw frames to a pipe."""
 
-    def __init__(self, fd: int, stream: PortalStream, fps: int, executable: str = "gst-launch-1.0") -> None:
+    def __init__(
+        self, fd: int, stream: PortalStream, fps: int, executable: str = "gst-launch-1.0", *, gl: bool = False
+    ) -> None:
         self._fd = fd
         self._stream = stream
         self._fps = fps
         self._executable = executable
+        self._gl = gl
         self._size = frame_size(stream)
         self._slot = LatestFrame()
         self._process: Optional[subprocess.Popen] = None
@@ -442,7 +466,9 @@ class GstLaunchReader:
         self._stopping = False
 
     def start(self) -> None:
-        description = pipeline_description(self._fd, self._stream, self._fps, "fdsink fd=1 sync=false")
+        description = pipeline_description(
+            self._fd, self._stream, self._fps, "fdsink fd=1 sync=false", gl=self._gl
+        )
         try:
             self._process = subprocess.Popen(
                 [self._executable, "-q", *description.split()],
@@ -532,14 +558,14 @@ class GstLaunchReader:
 class GstAppSinkReader:
     """In-process GStreamer through PyGObject; ``appsink`` holds one frame."""
 
-    def __init__(self, fd: int, stream: PortalStream, fps: int) -> None:
+    def __init__(self, fd: int, stream: PortalStream, fps: int, *, gl: bool = False) -> None:
         gi = importlib.import_module("gi")
         gi.require_version("Gst", "1.0")
         self._gst = importlib.import_module("gi.repository.Gst")
         self._gst.init(None)
         self._fd = fd
         self._description = pipeline_description(
-            fd, stream, fps, "appsink name=sink max-buffers=1 drop=true sync=false"
+            fd, stream, fps, "appsink name=sink max-buffers=1 drop=true sync=false", gl=gl
         )
         self._pipeline: Any = None
         self._sink: Any = None
@@ -664,12 +690,12 @@ def _gst_launch_available() -> bool:
     return result.returncode == 0
 
 
-def default_reader_factory() -> Optional[ReaderFactory]:
+def default_reader_factory(*, gl: bool = False) -> Optional[ReaderFactory]:
     """In-process GStreamer when PyGObject works, else ``gst-launch-1.0``."""
     if _gi_gstreamer_available():
-        return GstAppSinkReader
+        return partial(GstAppSinkReader, gl=gl)
     if _gst_launch_available():
-        return GstLaunchReader
+        return partial(GstLaunchReader, gl=gl)
     return None
 
 
@@ -736,9 +762,9 @@ class WaylandScreenCast:
 
     ``acquire`` (any thread) returns at once and starts the handshake in the
     background when no share is open. Sync sessions read frames through the
-    returned :class:`CaptureHandle`; releasing the last handle stops the
-    GStreamer reader but keeps the portal session, so the next session only
-    reopens the PipeWire remote and the dialog does not come back.
+    returned :class:`CaptureHandle`. Releasing the last handle cancels a
+    pending request or stops the GStreamer reader. An established share is
+    kept so the next session can reopen the remote without another dialog.
     """
 
     def __init__(
@@ -752,6 +778,8 @@ class WaylandScreenCast:
     ) -> None:
         self._portal_factory = portal_factory or JeepneyPortal
         self._reader_factory = reader_factory
+        self._active_factory: Optional[ReaderFactory] = None
+        self._gl = False
         self._token_store = token_store if token_store is not None else SettingsTokenStore()
         self._fps = fps
         self._thread_factory = thread_factory
@@ -794,6 +822,15 @@ class WaylandScreenCast:
     def release(self) -> None:
         with self._lock:
             self._handles = max(0, self._handles - 1)
+            if not self._handles and self._state == REQUESTING:
+                # The worker owns the pending portal. Let it close the request
+                # without blocking Stop or a subsequent Start on the picker.
+                self._generation += 1
+                self._state = IDLE
+                self._message = ""
+            elif not self._handles and self._state == RUNNING and self._reader is None:
+                # Ignore a late failure while reopening an existing share.
+                self._generation += 1
             if self._handles or self._reader is None:
                 return
             reader, self._reader = self._reader, None
@@ -829,6 +866,25 @@ class WaylandScreenCast:
     def waiting_for_user(self) -> bool:
         return self._state == REQUESTING
 
+    def forget_screen(self) -> bool:
+        """Drop an idle share and ask for a fresh choice on the next Start."""
+        with self._lock:
+            if self._handles or self._state == REQUESTING or self._shutdown:
+                return False
+            self._generation += 1
+            self._token_store.save(None)
+            portal, self._portal = self._portal, None
+            self._grant = None
+            self._active_factory = None
+            self._state = IDLE
+            self._message = ""
+        if portal is not None:
+            # D-Bus can block. The Monitor page must not wait for it.
+            self._thread_factory(
+                target=_close_portal, args=(portal,), name="wayland-close-portal", daemon=True
+            ).start()
+        return True
+
     def shutdown(self) -> None:
         """Stop the reader and close the portal session (app quit)."""
         with self._lock:
@@ -840,11 +896,7 @@ class WaylandScreenCast:
             self._state = IDLE
         if reader is not None:
             reader.stop()
-        if portal is not None:
-            try:
-                portal.close()
-            except Exception:
-                pass
+        _close_portal(portal)
 
     # -- background work
 
@@ -864,24 +916,33 @@ class WaylandScreenCast:
     def _request_share(self, generation: int) -> None:
         portal: Optional[Portal] = None
         try:
-            reader_factory = self._reader_factory or default_reader_factory()
+            reader_factory = self._reader_factory or default_reader_factory(gl=self._gl)
             if reader_factory is None:
                 raise WaylandCaptureUnavailable(MISSING_GSTREAMER_MESSAGE)
             with self._lock:
+                if not self._current(generation):
+                    return
                 previous, self._portal = self._portal, None
             if previous is not None:
                 previous.close()
             portal = self._portal_factory()
             token = self._token_store.load()
             cancelled = lambda: not self._current(generation)  # noqa: E731
+            if cancelled():
+                portal.close()
+                return
             try:
                 grant = portal.start(token, cancelled)
             except PortalError:
-                if not token:
-                    raise
-                # A stale or foreign token: forget it and ask normally.
-                self._token_store.save(None)
+                with self._lock:
+                    if not token or cancelled():
+                        raise
+                    # A stale or foreign token: forget it and ask normally.
+                    self._token_store.save(None)
                 grant = portal.start(None, cancelled)
+            if cancelled():
+                portal.close()
+                return
         except ScreenSharingDenied as exc:
             self._finish_failed(generation, portal, DENIED, str(exc) or DENIED_MESSAGE, forget=True)
             return
@@ -897,15 +958,15 @@ class WaylandScreenCast:
         try:
             reader = _start_reader(portal, reader_factory, grant.stream, self._fps())
         except Exception as exc:
-            _log_reader_error(str(exc), first_frame=True)
-            self._finish_failed(generation, portal, FAILED, NO_FRAMES_MESSAGE, forget=True)
+            _close_portal(portal)
+            self._reader_failed(generation, None, str(exc))
             return
         with self._lock:
             stale = not self._current(generation)
             keep = not stale and self._handles > 0
             if not stale:
                 self._token_store.save(grant.restore_token)
-                self._portal, self._grant, self._reader_factory = portal, grant, reader_factory
+                self._portal, self._grant, self._active_factory = portal, grant, reader_factory
                 self._state = RUNNING
                 self._message = ""
                 if keep:
@@ -919,7 +980,9 @@ class WaylandScreenCast:
     def _reopen(self, generation: int) -> None:
         """Start a new reader on the existing share (no dialog)."""
         with self._lock:
-            portal, grant, factory = self._portal, self._grant, self._reader_factory
+            if not self._current(generation):
+                return
+            portal, grant, factory = self._portal, self._grant, self._active_factory
         try:
             if portal is None or grant is None or factory is None:
                 raise PortalError("No screen-sharing session is open.")
@@ -938,11 +1001,7 @@ class WaylandScreenCast:
     def _finish_failed(
         self, generation: int, portal: Optional[Portal], state: str, message: str, *, forget: bool = False
     ) -> None:
-        if portal is not None:
-            try:
-                portal.close()
-            except Exception:
-                pass
+        _close_portal(portal)
         with self._lock:
             if self._current(generation):
                 if forget:
@@ -955,11 +1014,22 @@ class WaylandScreenCast:
             if not self._current(generation) or self._reader is not reader:
                 return STOPPED_MESSAGE
             first_frame = reader is None or self._first_frame_due is not None
-            message = NO_FRAMES_MESSAGE if first_frame else STOPPED_MESSAGE
+            message = STOPPED_MESSAGE
             if first_frame:
                 # A restored share can be accepted by the portal but unusable
                 # by PipeWire. Ask for a new choice only on the next Start.
                 self._token_store.save(None)
+                # Try a different pipeline only on the next explicit Start.
+                # A generic stream error is not evidence of a format mismatch.
+                detail = problem.lower()
+                if self._gl:
+                    self._gl = False
+                    message = GL_FAILED_MESSAGE
+                elif "no more input formats" in detail or "not-negotiated" in detail:
+                    self._gl = True
+                    message = TRY_GL_MESSAGE
+                else:
+                    message = NO_FRAMES_MESSAGE
             self._generation += 1
             current, self._reader = self._reader, None
             portal, self._portal = self._portal, None
@@ -969,11 +1039,7 @@ class WaylandScreenCast:
         _log_reader_error(problem, first_frame=first_frame)
         if current is not None:
             current.stop()
-        if portal is not None:
-            try:
-                portal.close()
-            except Exception:
-                pass
+        _close_portal(portal)
         return message
 
 
@@ -1081,6 +1147,7 @@ __all__ = [
     "CaptureHandle",
     "DENIED_MESSAGE",
     "EXPERIMENTAL_NOTE",
+    "GL_FAILED_MESSAGE",
     "GstAppSinkReader",
     "GstLaunchReader",
     "JeepneyPortal",
@@ -1093,6 +1160,7 @@ __all__ = [
     "PortalStream",
     "STOPPED_MESSAGE",
     "ScreenSharingDenied",
+    "TRY_GL_MESSAGE",
     "WAITING_NOTE",
     "WaylandCaptureUnavailable",
     "WaylandScreenCast",

@@ -14,6 +14,7 @@ from ...device import as_device
 from ...drivers import pool
 from ...drivers.registry import is_cloud
 from ...utils.logging import get_logger
+from .background import start_task
 
 logger = get_logger(__name__)
 
@@ -206,6 +207,108 @@ class DeviceAdminMixin:
             self._refuse("Could not add the Tuya device.")
             return False
 
+    @staticmethod
+    def _wiz_default_name(mac: str) -> str:
+        # WiZ reports the same module code for many bulbs. A short, stable
+        # suffix distinguishes them in the sync picker even after an IP change.
+        return f"WiZ light {mac[-4:].upper()}"
+
+    def add_wiz_device_manually(self, ip: str, name: str = "", *, signing_key: str = "") -> bool:
+        """Start a read-only probe. Identify the light by its MAC, never its address."""
+        from ...drivers import wiz_lan
+
+        if self._closing:
+            return False
+        if self._wiz_busy:
+            self._refuse("Wait for the current WiZ operation to finish.")
+            return False
+        ip = ip.strip()
+        name = name.strip()
+        signing_key = signing_key.strip()
+        occupied = "Another saved device uses this address. Check the IP address or remove the old device."
+        # Only pass immutable identifiers to the worker. An address can have
+        # changed hands since the last add, even between identical light models.
+        at_address = {(d.transport, d.device_id) for d in self.devices if d.ip == ip}
+
+        def check():
+            try:
+                light = wiz_lan.probe_light(ip, signing_key=signing_key or None)
+                if at_address and at_address != {("wiz", light["device_id"])}:
+                    return occupied
+                remembered = wiz_lan.store_key(light, signing_key) if signing_key else True
+                return light, remembered
+            except wiz_lan.WizError as exc:
+                return str(exc)
+
+        def finished(result, error):
+            self._wiz_busy = False
+            if error or not result or isinstance(result, str):
+                if not self._closing:
+                    self._refuse(result or "Could not check the WiZ light. Check its local network settings.")
+                return
+            light, remembered = result
+
+            # Work from the current list, including any changes made during I/O.
+            index = next((i for i, d in enumerate(self.devices)
+                          if d.transport == "wiz" and d.device_id == light["device_id"]), None)
+            previous = self.devices[index].to_dict() if index is not None else {}
+            device = {**previous, **light, "manual": True}
+            device["name"] = name or previous.get("name") or self._wiz_default_name(light["mac"])
+            updated = list(self.devices)
+            if index is None:
+                updated.append(as_device(device))
+            else:
+                updated[index] = as_device(device)
+
+            conflict = any(d.ip == ip and i != index for i, d in enumerate(self.devices))
+            if self._closing or conflict or not self._write_settings(
+                {"devices": updated}, failure="Could not save the WiZ light."
+            ):
+                if conflict and not self._closing:
+                    self._refuse(occupied)
+                if light.get("wiz_key_ref") and not previous.get("wiz_key_ref"):
+                    self._forget_wiz_key(light)
+                return
+            self.devices = updated
+            if index is None:
+                index = len(updated) - 1
+                self.device_added.emit(self.devices[index])
+            else:
+                self.device_updated.emit(index, self.devices[index])
+                self._notify("Updated the saved WiZ light.", "success")
+            self.devices_discovered.emit(self.devices)
+            self.refresh_device_state_at(index)
+            if not remembered:
+                self._notify(
+                    "The WiZ key is available only for this session. Add the light again "
+                    "with its key after restarting LumiSync."
+                )
+
+        self._wiz_busy = True
+        self._notify("Checking the WiZ light…")
+        try:
+            start_task(check, finished)
+        except Exception:
+            self._wiz_busy = False
+            self._refuse("Could not start the WiZ light check.")
+            return False
+        return True
+
+    def _forget_wiz_key(self, device) -> None:
+        """Remove a key only after saving the inventory without its reference."""
+        from ...drivers import wiz_lan
+
+        def finished(_result, error):
+            self._wiz_busy = False
+            if error and not self._closing:
+                self._refuse("Could not remove the WiZ key from your system credential store.")
+
+        self._wiz_busy = True
+        try:
+            start_task(lambda: wiz_lan.forget_key(device), finished)
+        except Exception:
+            finished(None, True)
+
     def remove_device(self, index: int) -> bool:
         """Remove device by index.
 
@@ -220,6 +323,9 @@ class DeviceAdminMixin:
                 return False
 
             removed = self.devices[index]
+            if removed.get("transport") == "wiz" and self._wiz_busy:
+                self._refuse("Wait for the current WiZ operation to finish.")
+                return False
             if self.get_device_state_at(index).get("active_output"):
                 self._refuse("Stop this device's active output before removing it.")
                 return False
@@ -242,6 +348,8 @@ class DeviceAdminMixin:
             self.selected_device_index = selected_index
             self._command_queue.pop(self._device_key(removed), None)
             pool.close(removed)
+            if removed.get("transport") == "wiz" and removed.get("wiz_key_ref"):
+                self._forget_wiz_key(removed)
 
             # Emit signals
             self.device_removed.emit(index)

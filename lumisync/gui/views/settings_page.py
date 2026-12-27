@@ -12,7 +12,7 @@ import platform
 import sys
 
 import shiboken6
-from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QSignalBlocker, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
@@ -122,6 +122,9 @@ class SettingsPage(QWidget):
         self.general_group = self._build_general_group()
         self.monitor_tuning_group = self._build_monitor_tuning_group()
         self.music_tuning_group = self._build_music_tuning_group()
+        preset_signal = getattr(controller, "preset_applied", None)
+        if preset_signal is not None:
+            preset_signal.connect(self._on_preset_applied)
         self.groups_group = self._build_groups_group()
         self.updates_group = self._build_updates_group()
         self.about_group = self._build_about_group()
@@ -534,10 +537,29 @@ class SettingsPage(QWidget):
         return group
 
     def _reload_sync(self) -> None:
-        self._sync_settings = load_sync_settings(self.settings)
+        settings = load_sync_settings(self.settings)
         controller = getattr(self._main_window, "sync_controller", None)
         if controller is not None:
-            controller.apply_sync_settings(self._sync_settings)
+            controller.apply_sync_settings(settings)
+            self._sync_settings = controller.sync_settings
+        else:
+            self._sync_settings = settings
+
+    def _on_preset_applied(self, mode: str) -> None:
+        sync = self._sync_settings
+        if mode == "monitor":
+            with QSignalBlocker(self.smoothing_slider), QSignalBlocker(self.saturation_slider):
+                self.smoothing_slider.setValue(round(sync.smoothing * 100))
+                self.saturation_slider.setValue(round(sync.saturation * 100))
+            self.smoothing_label.setText(f"{sync.smoothing:.2f}")
+            self.saturation_label.setText(f"{sync.saturation:.2f}×")
+            self.gamma_check.setChecked(sync.gamma_correct)
+        elif mode == "music":
+            with QSignalBlocker(self.gain_slider), QSignalBlocker(self.music_smoothing_slider):
+                self.gain_slider.setValue(round(sync.music_gain * 100))
+                self.music_smoothing_slider.setValue(round(sync.music_smoothing * 100))
+            self.gain_label.setText(f"{sync.music_gain:.2f}×")
+            self.music_smoothing_label.setText(f"{sync.music_smoothing:.2f}")
 
     def _on_smoothing(self, value: int) -> None:
         self.smoothing_label.setText(f"{value / 100:.2f}")
@@ -555,6 +577,8 @@ class SettingsPage(QWidget):
         self._reload_sync()
 
     def _on_gamma(self, checked: bool) -> None:
+        if self._sync_settings.gamma_correct == checked:
+            return
         self.settings.setValue(SYNC_SETTINGS_KEYS["gamma_correct"], bool(checked))
         self._reload_sync()
 

@@ -314,6 +314,7 @@ class DevicesView(QWidget):
         # Connectivity problems reported by the last search.
         self._network_problem = False
         self._bluetooth_problem = False
+        self._wiz_problem = False
         # Linux: the last search reached the network but found no local
         # device, and ufw/firewalld may be why. Detected off the GUI thread.
         self._linux_firewall_supported = (
@@ -436,7 +437,8 @@ class DevicesView(QWidget):
         else:
             self.find_devices_button = SearchButton()
             self.find_devices_button.setToolTip(
-                "Search Wi-Fi and Bluetooth, refresh linked accounts, and update saved device readings"
+                "Search Wi-Fi lights including WiZ and nearby Bluetooth panels, "
+                "refresh linked accounts and update device readings"
             )
             self.find_devices_button.setAccessibleName("Find and refresh devices")
             self.find_devices_button.clicked.connect(self.controller.find_devices)
@@ -481,6 +483,14 @@ class DevicesView(QWidget):
         )
         self.network_info_bar.setObjectName("NetworkInfoBar")
         self.network_info_bar.closed.connect(lambda: self._dismiss("network"))
+        self.wiz_info_bar = InfoBar(
+            SEVERITY_CAUTION,
+            "WiZ search couldn’t finish",
+            "Choose Add device, select WiZ Connected and enter the light’s IP address. "
+            "For verified controls, include its integration key.",
+        )
+        self.wiz_info_bar.setObjectName("WizInfoBar")
+        self.wiz_info_bar.closed.connect(lambda: self._dismiss("wiz"))
         self.firewall_info_bar = InfoBar(SEVERITY_CAUTION, FIREWALL_TITLE, FIREWALL_MESSAGE, "Allow")
         self.firewall_info_bar.setObjectName("FirewallInfoBar")
         self.firewall_info_bar.action_button.setAccessibleName("Allow LumiSync through Windows Firewall")
@@ -730,10 +740,11 @@ class DevicesView(QWidget):
             return
         summary = summary if isinstance(summary, dict) else {}
         lan = summary.get("lan")
+        wiz = summary.get("wiz")
+        self._wiz_problem = isinstance(wiz, dict) and wiz.get("available") is False
         if isinstance(lan, dict):
-            self._network_problem = lan.get("available") is False
-            tuya = summary.get("tuya")
-            local_found = _found(lan) + (_found(tuya) if isinstance(tuya, dict) else 0)
+            local_found = _found(lan) + _found(summary.get("tuya")) + _found(wiz)
+            self._network_problem = lan.get("available") is False and local_found == 0
             self._lan_found_nothing = lan.get("available") is True and local_found == 0
         bluetooth = summary.get("bluetooth")
         if isinstance(bluetooth, dict):
@@ -787,6 +798,8 @@ class DevicesView(QWidget):
             return tuple(sorted(self.account_issue_parts().items()))
         if key == "network":
             return self._network_problem
+        if key == "wiz":
+            return self._wiz_problem
         if key == "firewall":
             state = self._firewall.state() if self._firewall is not None else None
             return (state.status, state.block_all) if state is not None else None
@@ -798,6 +811,7 @@ class DevicesView(QWidget):
         return (
             self.account_info_bar,
             self.network_info_bar,
+            self.wiz_info_bar,
             self.firewall_info_bar,
             self.linux_firewall_info_bar,
             self.bluetooth_info_bar,
@@ -930,6 +944,7 @@ class DevicesView(QWidget):
             )
         self._show_bar("accounts", self.account_info_bar, bool(parts))
         self._show_bar("network", self.network_info_bar, self._network_problem)
+        self._show_bar("wiz", self.wiz_info_bar, self._wiz_problem and not self._network_problem)
         self._update_firewall_bar()
         self._update_linux_firewall_bar()
         self._show_bar(
@@ -1233,6 +1248,13 @@ class DevicesView(QWidget):
                     dialog.tuya_version(),
                     dp_schema=dialog.tuya_schema_combo.currentData(),
                     remember=dialog.remember_key.isChecked(),
+                )
+                return
+            if dialog.device_type() == "wiz":
+                key = dialog.wiz_key_entry.text().strip()
+                dialog.wiz_key_entry.clear()
+                self.controller.add_wiz_device_manually(
+                    dialog.ip_entry.text().strip(), dialog.model_entry.text().strip(), signing_key=key
                 )
                 return
             ip = dialog.ip_entry.text()

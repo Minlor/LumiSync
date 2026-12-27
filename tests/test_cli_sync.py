@@ -46,6 +46,16 @@ class TargetSelectionTests(unittest.TestCase):
         selected = self.select("music", {"sync/music/devices": "AA:02"})
         self.assertEqual([device.get("mac") for device in selected], ["AA:02"])
 
+    def test_only_opted_in_rgb_wiz_lights_receive_sync_frames(self):
+        bulb = {"transport": "wiz", "mac": "wiz:123456789abc", "ip": "192.0.2.10", "wiz_rgb": True}
+        with patch.object(cli, "_gui_settings", return_value=FakeSettings({})):
+            for mode in ("music", "monitor"):
+                self.assertEqual(cli._select_cli_targets(mode, [bulb]), [])
+                self.assertEqual(cli._select_cli_targets(mode, [bulb, self.devices[0]]), self.devices[:1])
+                enabled = dict(bulb, lighting_sync_enabled=True)
+                white = dict(enabled, wiz_rgb=False)
+                self.assertEqual(cli._select_cli_targets(mode, [white, enabled]), [enabled])
+
     def test_missing_saved_targets_fall_back_to_every_local_device(self):
         selected = self.select("monitor", {"sync/monitor/devices": "gone"})
         self.assertEqual(len(selected), 2)

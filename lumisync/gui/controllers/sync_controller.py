@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, Signal, QThread, QSettings, QTimer, Qt, Slot
 
 from ... import connection, devices, groups, led_mapping
 from ...config.options import BRIGHTNESS, SYNC
+from ...config.sync_presets import SyncPresets
 from ...config.sync_settings import SYNC_SETTINGS_KEYS, SyncSettings
 from ...device import Device, DeviceLike, as_device
 from ...sync import audio, monitor
@@ -295,6 +296,9 @@ class SyncController(QObject):
     brightness_changed = Signal(str, float)  # mode, value
     device_sync_brightness_changed = Signal(str, float)  # device key, 0.1-1.0 level
     monitor_boost_changed = Signal(float)  # 1.0-1.5 tone-map gain
+    preset_selected = Signal(str, str)  # mode, name (empty after deletion)
+    preset_applied = Signal(str)  # mode
+    tuning_changed = Signal()
     sync_error = Signal(str)
     music_auto_state_changed = Signal(str, object)
 
@@ -318,6 +322,7 @@ class SyncController(QObject):
         # the one object workers receive; the legacy option namespaces are only
         # mirrored for external integrations.
         self._settings = app_settings()
+        self._presets: dict[str, SyncPresets] = {}
         self.sync_settings = load_sync_settings(self._settings, shared=True)
         self.monitor_brightness = self.sync_settings.monitor_brightness
         self.monitor_boost = self.sync_settings.monitor_boost
@@ -327,13 +332,15 @@ class SyncController(QObject):
     def _schedule_sync_persist(self) -> None:
         """Apply live edits immediately; the shared JSON copy is flushed on start/exit."""
         self._apply_settings_to_options()
+        self.tuning_changed.emit()
 
-    def _apply_settings_to_options(self) -> None:
+    def _apply_settings_to_options(self, *, resolve_display: bool = True) -> None:
         self.monitor_brightness = self.sync_settings.monitor_brightness
         self.monitor_boost = self.sync_settings.monitor_boost
         self.music_brightness = self.sync_settings.music_brightness
         self.monitor_display_index = self.sync_settings.monitor_display
-        self._resolve_monitor_display_name()
+        if resolve_display:
+            self._resolve_monitor_display_name()
         _apply_legacy_options(self.sync_settings)
 
     def _resolve_monitor_display_name(self) -> None:
@@ -375,6 +382,42 @@ class SyncController(QObject):
         self.sync_settings.update_from(settings)
         self._apply_settings_to_options()
         self._schedule_sync_persist()
+
+    def _presets_for(self, mode: str) -> SyncPresets:
+        if mode not in self._presets:
+            self._presets[mode] = SyncPresets(self._settings, mode)
+        return self._presets[mode]
+
+    def preset_names(self, mode: str) -> list[str]:
+        return self._presets_for(mode).names()
+
+    def preset_matches(self, mode: str, name: str) -> bool:
+        return self._presets_for(mode).matches(name, self.sync_settings)
+
+    def save_preset(self, mode: str, name: str, *, replace: bool = False) -> str:
+        name = self._presets_for(mode).save(name, self.sync_settings, replace=replace)
+        self.preset_selected.emit(mode, name)
+        return name
+
+    def rename_preset(self, mode: str, name: str, new_name: str) -> str:
+        new_name = self._presets_for(mode).rename(name, new_name)
+        self.preset_selected.emit(mode, new_name)
+        return new_name
+
+    def delete_preset(self, mode: str, name: str) -> None:
+        self._presets_for(mode).delete(name)
+        self.preset_selected.emit(mode, "")
+
+    def apply_preset(self, mode: str, name: str) -> None:
+        """Change the live stream's tuning without touching its source or targets."""
+        self.sync_settings.apply_tuning(self._presets_for(mode).values(name))
+        self._apply_settings_to_options(resolve_display=False)
+        self.flush_sync_settings()
+        self.brightness_changed.emit(mode, self.sync_settings.brightness_for(mode))
+        if mode == "monitor":
+            self.monitor_boost_changed.emit(self.monitor_boost)
+        self.preset_selected.emit(mode, name)
+        self.preset_applied.emit(mode)
 
     def set_monitor_brightness(self, value: float):
         """Set brightness for monitor sync mode."""
@@ -583,7 +626,7 @@ class SyncController(QObject):
         selected = [as_device(device).copy() for device in source_devices if device]
         from ...drivers.registry import capabilities_for_device
         if any(not capabilities_for_device(device).supports_streaming for device in selected):
-            self.status_updated.emit("Screen and music sync require local LAN or Bluetooth control. Choose a local connection in Devices.")
+            self.status_updated.emit("One or more lights support manual control only. Choose sync lights from the list.")
             return
         if not selected:
             self.status_updated.emit("No devices selected. Please select at least one device first.")

@@ -2,6 +2,22 @@
 
 All notable changes to LumiSync are recorded here.
 
+## Unreleased
+
+- Save, rename and switch between named presets in Monitor and Music Sync.
+  Applying one keeps your current lights and screen, and all lights use the
+  same settings for each frame.
+- Find dimmable WiZ Connected lights automatically or add them by IP.
+  RGB lights can opt in to experimental one-colour Monitor and Music Sync
+  at up to two or four updates per second. White-only lights support manual
+  control (#51).
+- Stop interrupts pending updates on slow lights. Music analysis keeps its
+  own frame rate even when every light updates slowly.
+- On Wayland, start Monitor Sync again to try OpenGL if the initial video
+  format fails. Use **Forget screen** while stopped to choose
+  a different display the next time you share (#5).
+- Update prompts are shorter and long button labels no longer get clipped.
+
 ## 1.1.0 — 2026-12-23
 
 ### New

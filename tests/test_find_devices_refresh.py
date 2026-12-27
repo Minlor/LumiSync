@@ -72,6 +72,7 @@ class FindDevicesRefreshTests(unittest.TestCase):
         self.assertEqual([d.get("transport") for d in controller.devices], ["usb"])
         self.assertEqual(finished[0]["new_devices"], 1)
         self.assertFalse(finished[0]["lan"]["available"])
+        self.assertNotIn("wiz", finished[0])
 
     def test_find_devices_reads_every_account_and_finishes_with_a_status_refresh(self):
         controller = self.controller()

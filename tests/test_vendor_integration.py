@@ -156,6 +156,19 @@ class SettingsAndPoolTests(unittest.TestCase):
             self.assertEqual(create.call_count, 1)
             pool.close(device)
 
+    def test_wiz_device_identity_survives_address_changes_and_reuse(self):
+        saved = {"type": "wiz", "mac": "wiz:123456789abc", "model": "WiZ", "ip": "192.0.2.1",
+                 "name": "Desk", "wiz_key_ref": "wiz-local/123456789abc"}
+        second = {"transport": "wiz", "mac": "wiz:000000000001", "model": "WiZ", "ip": "192.0.2.1"}
+        moved = dict(second, mac=saved["mac"], ip="192.0.2.2")
+        merged = devices.merge_discovered_devices([saved], [second, moved])
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0].transport, "wiz")
+        self.assertEqual(merged[0].ip, moved["ip"])
+        self.assertEqual(merged[0].name, "Desk")
+        self.assertEqual(merged[0]["wiz_key_ref"], saved["wiz_key_ref"])
+        self.assertNotIn("wiz_key_ref", merged[1])
+
     def test_changed_ip_drops_the_old_tuya_connection(self):
         device = {"transport": "tuya", "device_id": "pool-test", "ip": "192.0.2.1"}
         first = SimpleNamespace(device=dict(device), close=Mock())
