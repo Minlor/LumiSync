@@ -1,5 +1,6 @@
 """Latest-frame sender: slow transports must not throttle fast ones."""
 
+import queue
 import threading
 import time
 import unittest
@@ -92,36 +93,34 @@ class LatestFrameSenderTests(unittest.TestCase):
         # tell a recovered device from one that is still failing.
         self.assertEqual(sender.sent_count, 1)
 
-
     def test_fast_sender_is_not_slowed_by_a_slow_co_device(self):
-        fast_times = []
-
-        def fast_send(frame):
-            fast_times.append(time.monotonic())
+        # Keep one transport inside a write while the other delivers frames.
+        # The next test checks the 40 Hz cadence independently.
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        delivered = queue.Queue()
 
         def slow_send(frame):
-            time.sleep(0.09)
+            entered.set()
+            release.wait(timeout=5.0)
+            finished.set()
 
-        fast_sender = LatestFrameSender(fast_send, max_hz=40.0)
+        fast_sender = LatestFrameSender(delivered.put, max_hz=40.0)
         slow_sender = LatestFrameSender(slow_send, max_hz=8.0)
         try:
-            start = time.monotonic()
-            for _ in range(40):  # one second of submitted frames
-                frame = [(1, 2, 3)]
+            slow_sender.submit([(0, 0, 0)])
+            self.assertTrue(entered.wait(timeout=2.0))
+            for value in range(4):
+                frame = [(value, 2, 3)]
                 fast_sender.submit(frame)
                 slow_sender.submit(frame)
-                time.sleep(1.0 / 40.0)
-            elapsed = time.monotonic() - start
+                self.assertEqual(delivered.get(timeout=2.0), frame)
+                self.assertFalse(finished.is_set(), "the fast sender waited for the slow write")
         finally:
+            release.set()
             fast_sender.close()
             slow_sender.close()
-
-        # The Govee-style sender keeps roughly its 40 fps cadence and is never
-        # blocked by the Tuya-style 90 ms writes of the other device.
-        self.assertGreaterEqual(len(fast_times), 30)
-        gaps = [later - earlier for earlier, later in zip(fast_times, fast_times[1:])]
-        self.assertTrue(all(gap < 0.06 for gap in gaps), gaps)
-        self.assertLessEqual(len(fast_times) / elapsed, 45.0)
 
     def test_forty_hertz_pacing_matches_the_govee_transport_rate(self):
         sent = []
