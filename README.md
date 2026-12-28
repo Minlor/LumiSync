@@ -246,18 +246,25 @@ empty, the app logs a warning and checks only the release's own checksum.
 > remember your selection. Users have reported success on [Hyprland](https://github.com/Minlor/LumiSync/issues/5#issuecomment-7570619703)
 > and [KDE Plasma](https://github.com/Minlor/LumiSync/issues/5#issuecomment-7606855889).
 > GNOME and [Niri with the GNOME portal](https://github.com/Minlor/LumiSync/issues/5)
-> still need testing. If sharing stops before the first frame, start Monitor
-> Sync again.
+> still need testing.
 >
 > **Wayland changes since 1.1.0** — To switch screens, stop Monitor Sync,
 > choose **Monitor → Output → Display → Forget screen**, then start again.
 > Stopping while the picker is open cancels the pending request.
 > If prompted to retry with OpenGL, start Monitor Sync again without
-> quitting LumiSync. This uses GStreamer's OpenGL plug-in. Check that
-> `gst-inspect-1.0 glupload` finds the plug-in (`gstreamer1.0-gl` on Ubuntu).
-> If both attempts fail, look for `Wayland capture failed` in **Settings →
-> About → Open logs folder**. Share only the relevant lines after removing
-> personal paths and identifiers.
+> quitting LumiSync. Check that `gst-inspect-1.0 glupload` finds GStreamer's
+> OpenGL plug-in (`gstreamer1.0-gl` on Ubuntu).
+>
+> **New in 1.2.0b2** — If OpenGL also fails to negotiate a format, the next
+> prompt offers one more try. Press **Start Monitor Sync** to request a linear
+> DMA-BUF layout. This works only if the desktop and graphics driver offer it.
+> Each attempt requires a separate Start. Once a method works, LumiSync
+> reuses it for the rest of the session.
+>
+> If capture still fails, open **Settings → About → Open logs folder** and
+> find `Wayland capture failed` in `lumisync.sync.wayland_capture_YYYY-MM-DD.log`.
+> Please include the lines for each attempt, your compositor version, GPU,
+> PipeWire version and GStreamer version. Remove personal paths and identifiers.
 >
 > **macOS (experimental, unverified)** uses MSS for screen capture.
 > Install with Python. There is no prebuilt Mac app.

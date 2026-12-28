@@ -37,7 +37,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Protocol, Tuple
+from typing import Any, Callable, Deque, Dict, Iterable, List, Literal, Optional, Protocol, Tuple
 
 import numpy as np
 
@@ -75,6 +75,8 @@ STOPPED_MESSAGE = (
 )
 NO_FRAMES_MESSAGE = "No screen frames. Start Monitor sync again and choose a screen."
 TRY_GL_MESSAGE = "Screen format unavailable. Start Monitor sync again to try OpenGL capture."
+TRY_LINEAR_MESSAGE = "OpenGL format unavailable. Start Monitor sync again to try linear DMA-BUF."
+FORMATS_FAILED_MESSAGE = "No compatible screen format found. The next Start uses standard capture."
 GL_FAILED_MESSAGE = (
     "OpenGL capture failed. Check the GStreamer OpenGL plug-in. "
     "The next Start uses standard capture."
@@ -334,7 +336,13 @@ def portal_available(connection_factory: Optional[Callable[[], Any]] = None) -> 
 # --------------------------------------------------------------- frame readers
 
 
-def _log_reader_error(problem: str, *, first_frame: bool) -> None:
+# Keep gl=False/True for standard and unrestricted OpenGL readers. The final
+# OpenGL attempt negotiates only linear DMA-BUF formats with PipeWire.
+GLMode = Literal[False, True, "linear"]
+_MODE_NAMES = {False: "standard", True: "OpenGL", "linear": "linear DMA-BUF"}
+
+
+def _log_reader_error(problem: str, *, first_frame: bool, gl: GLMode) -> None:
     """Keep diagnostics from the host GStreamer process out of the UI."""
     text = re.sub(r"\x1b\[[0-9;]*m", "", problem)
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
@@ -344,8 +352,9 @@ def _log_reader_error(problem: str, *, first_frame: bool) -> None:
         text = f"{text[:156]} … {text[-160:]}"
     try:
         get_logger(__name__).warning(
-            "Wayland capture failed %s: %s",
+            "Wayland capture failed %s [%s]: %s",
             "before the first frame" if first_frame else "during streaming",
+            _MODE_NAMES[gl],
             text or "unknown reader error",
         )
     except OSError:
@@ -374,7 +383,7 @@ def frame_size(stream: PortalStream, width: int = TARGET_WIDTH) -> Tuple[int, in
     return width, max(2, height + height % 2)
 
 
-def pipeline_description(fd: int, stream: PortalStream, fps: int, sink: str, *, gl: bool = False) -> str:
+def pipeline_description(fd: int, stream: PortalStream, fps: int, sink: str, *, gl: GLMode = False) -> str:
     """The GStreamer pipeline: drop to the sync rate, then scale and convert.
 
     ``videorate`` drops surplus frames before any pixel is touched. On a
@@ -384,6 +393,11 @@ def pipeline_description(fd: int, stream: PortalStream, fps: int, sink: str, *, 
     width, height = frame_size(stream)
     fps = max(1, min(144, int(fps)))
     size = f"width={width},height={height},pixel-aspect-ratio=1/1"
+    # A DRM fourcc without a modifier requests linear storage. Negotiate this
+    # at the source so a tiled buffer can never be treated as linear.
+    source = f"pipewiresrc fd={int(fd)} path={int(stream.node_id)}"
+    if gl == "linear":
+        source += " ! video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=(string){XR24,AR24,XB24,AB24}"
     scale = "videoscale"
     if gl:
         scale = (
@@ -393,8 +407,7 @@ def pipeline_description(fd: int, stream: PortalStream, fps: int, sink: str, *, 
         )
     return (
         # pipewiresrc timestamps its buffers itself.
-        f"pipewiresrc fd={int(fd)} path={int(stream.node_id)} "
-        f"! videorate drop-only=true max-rate={fps} "
+        f"{source} ! videorate drop-only=true max-rate={fps} "
         f"! {scale} ! videoconvert "
         f"! video/x-raw,format=RGB,{size} "
         f"! {sink}"
@@ -450,13 +463,13 @@ class GstLaunchReader:
     """``gst-launch-1.0`` child writing raw frames to a pipe."""
 
     def __init__(
-        self, fd: int, stream: PortalStream, fps: int, executable: str = "gst-launch-1.0", *, gl: bool = False
+        self, fd: int, stream: PortalStream, fps: int, executable: str = "gst-launch-1.0", *, gl: GLMode = False
     ) -> None:
         self._fd = fd
         self._stream = stream
         self._fps = fps
         self._executable = executable
-        self._gl = gl
+        self._gl: GLMode = gl
         self._size = frame_size(stream)
         self._slot = LatestFrame()
         self._process: Optional[subprocess.Popen] = None
@@ -558,7 +571,7 @@ class GstLaunchReader:
 class GstAppSinkReader:
     """In-process GStreamer through PyGObject; ``appsink`` holds one frame."""
 
-    def __init__(self, fd: int, stream: PortalStream, fps: int, *, gl: bool = False) -> None:
+    def __init__(self, fd: int, stream: PortalStream, fps: int, *, gl: GLMode = False) -> None:
         gi = importlib.import_module("gi")
         gi.require_version("Gst", "1.0")
         self._gst = importlib.import_module("gi.repository.Gst")
@@ -690,7 +703,7 @@ def _gst_launch_available() -> bool:
     return result.returncode == 0
 
 
-def default_reader_factory(*, gl: bool = False) -> Optional[ReaderFactory]:
+def default_reader_factory(*, gl: GLMode = False) -> Optional[ReaderFactory]:
     """In-process GStreamer when PyGObject works, else ``gst-launch-1.0``."""
     if _gi_gstreamer_available():
         return partial(GstAppSinkReader, gl=gl)
@@ -779,7 +792,7 @@ class WaylandScreenCast:
         self._portal_factory = portal_factory or JeepneyPortal
         self._reader_factory = reader_factory
         self._active_factory: Optional[ReaderFactory] = None
-        self._gl = False
+        self._gl: GLMode = False
         self._token_store = token_store if token_store is not None else SettingsTokenStore()
         self._fps = fps
         self._thread_factory = thread_factory
@@ -1014,6 +1027,7 @@ class WaylandScreenCast:
             if not self._current(generation) or self._reader is not reader:
                 return STOPPED_MESSAGE
             first_frame = reader is None or self._first_frame_due is not None
+            attempted = self._gl
             message = STOPPED_MESSAGE
             if first_frame:
                 # A restored share can be accepted by the portal but unusable
@@ -1022,21 +1036,25 @@ class WaylandScreenCast:
                 # Try a different pipeline only on the next explicit Start.
                 # A generic stream error is not evidence of a format mismatch.
                 detail = problem.lower()
-                if self._gl:
-                    self._gl = False
-                    message = GL_FAILED_MESSAGE
-                elif "no more input formats" in detail or "not-negotiated" in detail:
+                format_error = "no more input formats" in detail or "not-negotiated" in detail
+                self._gl = False
+                if not format_error:
+                    message = GL_FAILED_MESSAGE if attempted else NO_FRAMES_MESSAGE
+                elif attempted == "linear":
+                    message = FORMATS_FAILED_MESSAGE
+                elif attempted:
+                    self._gl = "linear"
+                    message = TRY_LINEAR_MESSAGE
+                else:
                     self._gl = True
                     message = TRY_GL_MESSAGE
-                else:
-                    message = NO_FRAMES_MESSAGE
             self._generation += 1
             current, self._reader = self._reader, None
             portal, self._portal = self._portal, None
             self._grant = None
             self._state = FAILED
             self._message = message
-        _log_reader_error(problem, first_frame=first_frame)
+        _log_reader_error(problem, first_frame=first_frame, gl=attempted)
         if current is not None:
             current.stop()
         _close_portal(portal)
@@ -1147,6 +1165,7 @@ __all__ = [
     "CaptureHandle",
     "DENIED_MESSAGE",
     "EXPERIMENTAL_NOTE",
+    "FORMATS_FAILED_MESSAGE",
     "GL_FAILED_MESSAGE",
     "GstAppSinkReader",
     "GstLaunchReader",
@@ -1161,6 +1180,7 @@ __all__ = [
     "STOPPED_MESSAGE",
     "ScreenSharingDenied",
     "TRY_GL_MESSAGE",
+    "TRY_LINEAR_MESSAGE",
     "WAITING_NOTE",
     "WaylandCaptureUnavailable",
     "WaylandScreenCast",

@@ -13,9 +13,10 @@ All notable changes to LumiSync are recorded here.
   control (#51).
 - Stop interrupts pending updates on slow lights. Music analysis keeps its
   own frame rate even when every light updates slowly.
-- On Wayland, start Monitor Sync again to try OpenGL if the initial video
-  format fails. Use **Forget screen** while stopped to choose
-  a different display the next time you share (#5).
+- On Wayland, Monitor Sync can retry with OpenGL and then request linear
+  DMA-BUF if the desktop and app cannot agree on a video format. The capture
+  log identifies each attempt. Use **Forget screen** while stopped to choose
+  another display next time (#5).
 - Update prompts are shorter and long button labels no longer get clipped.
 
 ## 1.1.0 — 2026-12-23

@@ -193,6 +193,7 @@ class PipelineTests(unittest.TestCase):
     def test_gl_pipeline_scales_before_downloading_and_keeps_the_rgb_output(self):
         for sink in ("appsink name=sink", "fdsink fd=1 sync=false"):
             description = wc.pipeline_description(7, STREAM, 45, sink, gl=True)
+            self.assertNotIn("memory:DMABuf", description)
             self.assertIn("videorate drop-only=true max-rate=45 ! glupload ! glcolorconvert ! glcolorscale", description)
             self.assertIn(
                 "video/x-raw(memory:GLMemory),format=RGBA,texture-target=2D,width=320,height=180,"
@@ -202,6 +203,24 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue(description.endswith(
                 f"video/x-raw,format=RGB,width=320,height=180,pixel-aspect-ratio=1/1 ! {sink}"
             ))
+
+    def test_both_linear_readers_negotiate_dma_buf_at_the_source_as_one_argument(self):
+        caps = "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=(string){XR24,AR24,XB24,AB24}"
+        with patch.object(wc.importlib, "import_module"):
+            app = wc.GstAppSinkReader(7, STREAM, 45, gl="linear")
+        launcher = wc.GstLaunchReader(7, STREAM, 45, gl="linear")
+        with (
+            patch.object(wc.os, "close"),
+            patch.object(wc.subprocess, "Popen", side_effect=OSError("fake launcher")) as popen,
+            self.assertRaises(OSError),
+        ):
+            launcher.start()
+        for pipeline, sink in (
+            (app._description.split(), "appsink name=sink max-buffers=1 drop=true sync=false"),
+            (popen.call_args.args[0][2:], "fdsink fd=1 sync=false"),
+        ):
+            expected = wc.pipeline_description(7, STREAM, 45, sink, gl=True).split()
+            self.assertEqual(pipeline, expected[:3] + ["!", caps] + expected[3:])
 
     def test_parse_streams_reads_jeepney_variants(self):
         raw = ("a(ua{sv})", [(43, {"size": ("(ii)", (2560, 1440)), "source_type": ("u", 1)}), (44, {})])
@@ -497,11 +516,54 @@ class FormatFallbackTests(unittest.TestCase):
         for _ in range(2):
             handle = service.acquire()
             reader = FakeReader.instances[-1]
-            self.assertTrue(reader.gl)
+            self.assertIs(reader.gl, True)
             reader.slot.put(frame(7))
             self.assertIsNotNone(handle.grab())
             handle.close()
         self.assertEqual(portal.started_with, [None, None])
+
+    def test_reported_format_failures_wait_for_each_start_and_reuse_a_working_linear_reader(self):
+        service, portal, store = self.service()
+        for index, (problem, label, message) in enumerate((
+            ("stream error: no more input formats", "standard", wc.TRY_GL_MESSAGE),
+            ("streaming stopped, reason not-negotiated (-4)", "OpenGL", wc.TRY_LINEAR_MESSAGE),
+        ), start=1):
+            handle = service.acquire()
+            reader = FakeReader.instances[-1]
+            reader.problem = problem
+            with self.assertLogs(wc.__name__, level="WARNING") as logs, self.assertRaises(wc.ScreenSharingDenied):
+                handle.grab()
+            self.assertIn(f"Wayland capture failed before the first frame [{label}]: {problem}", logs.output[0])
+            self.assertEqual(service.message, message)
+            self.assertIsNone(store.token)
+            self.assertTrue(reader.stopped)
+            handle.close()
+            self.assertEqual(len(FakeReader.instances), index)
+            self.assertEqual(portal.started_with, [None] * index)
+        for _ in range(2):
+            handle = service.acquire()
+            reader = FakeReader.instances[-1]
+            self.assertEqual(reader.gl, "linear")
+            reader.slot.put(frame(26))
+            self.assertEqual(int(handle.grab()[0, 0, 0]), 26)
+            handle.close()
+        self.assertEqual(portal.started_with, [None, None, None])
+        self.assertEqual(store.token, "token-2")
+
+    def test_three_startup_format_errors_exhaust_the_retries_and_reset_capture(self):
+        service, portal, _ = self.service(gi=True)
+        for message in (wc.TRY_GL_MESSAGE, wc.TRY_LINEAR_MESSAGE, wc.FORMATS_FAILED_MESSAGE):
+            with (
+                patch.object(FakeReader, "start", side_effect=RuntimeError("not-negotiated (-4)")),
+                self.assertLogs(wc.__name__, level="WARNING") as logs,
+            ):
+                service.acquire().close()
+            self.assertEqual(service.message, message)
+            self.assertTrue(FakeReader.instances[-1].stopped)
+        self.assertIn("[linear DMA-BUF]: not-negotiated (-4)", logs.output[0])
+        self.assertEqual(portal.closed, 3)
+        service.acquire().close()
+        self.assertEqual([r.gl for r in FakeReader.instances], [False, True, "linear", False])
 
     def test_initial_and_reopened_startup_errors_try_gl_once_then_return_to_standard(self):
         for reopen in (False, True):
@@ -539,6 +601,24 @@ class FormatFallbackTests(unittest.TestCase):
             handle.close()
         service.acquire().close()
         self.assertFalse(any(reader.gl for reader in FakeReader.instances))
+
+    def test_gl_negotiation_error_after_a_frame_does_not_select_linear(self):
+        service, _, _ = self.service()
+        for mode in (False, True):
+            handle = service.acquire()
+            reader = FakeReader.instances[-1]
+            self.assertIs(reader.gl, mode)
+            if mode:
+                reader.slot.put(frame(1))
+                self.assertIsNotNone(handle.grab())
+            reader.problem = "not-negotiated"
+            with self.assertLogs(wc.__name__, level="WARNING") as logs, self.assertRaises(wc.ScreenSharingDenied):
+                handle.grab()
+            handle.close()
+        self.assertIn("during streaming [OpenGL]", logs.output[0])
+        self.assertEqual(service.message, wc.STOPPED_MESSAGE)
+        service.acquire().close()
+        self.assertIs(FakeReader.instances[-1].gl, True)
 
 
 class ThreadHandOffTests(unittest.TestCase):
