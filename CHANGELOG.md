@@ -2,7 +2,13 @@
 
 All notable changes to LumiSync are recorded here.
 
-## Unreleased
+## 1.2.0b2 — 2026-12-28
+
+- If standard and OpenGL capture both fail to negotiate a Wayland screen
+  format before the first frame, start Monitor Sync once more to request
+  linear DMA-BUF. The capture log now identifies each attempt (#5).
+
+## 1.2.0b1 — 2026-12-27
 
 - Save, rename and switch between named presets in Monitor and Music Sync.
   Applying one keeps your current lights and screen, and all lights use the
@@ -13,10 +19,9 @@ All notable changes to LumiSync are recorded here.
   control (#51).
 - Stop interrupts pending updates on slow lights. Music analysis keeps its
   own frame rate even when every light updates slowly.
-- On Wayland, Monitor Sync can retry with OpenGL and then request linear
-  DMA-BUF if the desktop and app cannot agree on a video format. The capture
-  log identifies each attempt. Use **Forget screen** while stopped to choose
-  another display next time (#5).
+- On Wayland, start Monitor Sync again to try OpenGL if the initial video
+  format fails. Use **Forget screen** while stopped to choose
+  a different display the next time you share (#5).
 - Update prompts are shorter and long button labels no longer get clipped.
 
 ## 1.1.0 — 2026-12-23
