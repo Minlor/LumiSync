@@ -137,6 +137,20 @@ class LatestFrameTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_launcher_keeps_the_primary_error_when_shutdown_fills_stderr(self):
+        reader = wc.GstLaunchReader(7, STREAM, 45, gl=True)
+        reader._ended_at = 1.0
+        reader._process = Mock(stderr=[
+            b"ERROR: from element /GstPipeline:pipeline0/GstGLUploadElement:glupload0: Failed to upload buffer\n",
+            *([b"Additional debug info: downstream failure\n"] * 12),
+            b"ERROR: streaming stopped, reason error (-5)\n",
+        ])
+        reader._read_errors()
+        error = reader.error() or ""
+        self.assertIn("Failed to upload buffer", error)
+        self.assertIn("reason error (-5)", error)
+        self.assertLessEqual(error.count("downstream failure"), 8)
+
     def test_launcher_waits_for_stderr_without_blocking_the_capture_loop(self):
         reader = wc.GstLaunchReader(7, STREAM, 45)
         reader._ended_at = 1.0
@@ -180,6 +194,14 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(wc.frame_size(wc.PortalStream(1)), (320, 180))
         self.assertEqual(wc.frame_size(STREAM, width=322)[0], 320)
 
+    def test_pipewire_timestamps_frames_before_videorate_in_every_capture_mode(self):
+        for mode in (False, True, "linear"):
+            with self.subTest(mode=mode):
+                description = wc.pipeline_description(7, STREAM, 45, "appsink name=sink", gl=mode)
+                source, rest = description.split(" ! ", 1)
+                self.assertIn("do-timestamp=true", source.split())
+                self.assertIn("videorate", rest)
+
     def test_pipeline_drops_to_the_sync_rate_before_scaling_and_converting(self):
         description = wc.pipeline_description(7, STREAM, 45, "appsink name=sink")
         self.assertTrue(description.startswith("pipewiresrc fd=7 path=43 "))
@@ -220,7 +242,8 @@ class PipelineTests(unittest.TestCase):
             (popen.call_args.args[0][2:], "fdsink fd=1 sync=false"),
         ):
             expected = wc.pipeline_description(7, STREAM, 45, sink, gl=True).split()
-            self.assertEqual(pipeline, expected[:3] + ["!", caps] + expected[3:])
+            link = expected.index("!")
+            self.assertEqual(pipeline, expected[:link] + ["!", caps] + expected[link:])
 
     def test_parse_streams_reads_jeepney_variants(self):
         raw = ("a(ua{sv})", [(43, {"size": ("(ii)", (2560, 1440)), "source_type": ("u", 1)}), (44, {})])
@@ -549,6 +572,46 @@ class FormatFallbackTests(unittest.TestCase):
             handle.close()
         self.assertEqual(portal.started_with, [None, None, None])
         self.assertEqual(store.token, "token-2")
+
+    def test_gl_upload_failure_before_first_frame_offers_one_explicit_linear_retry(self):
+        service, portal, _ = self.service()
+        # The AppImage can receive the glupload debug location followed by
+        # PipeWire's generic flow error, without the original error message.
+        for mode, problem, expected in (
+            (False, "stream error: no more input formats", wc.TRY_GL_MESSAGE),
+            (True, "gstgluploadelement.c(317): gst_gl_upload_element_prepare_output_buffer (): "
+                   "streaming stopped, reason error (-5)", wc.TRY_LINEAR_MESSAGE),
+            ("linear", "Failed to upload buffer", wc.FORMATS_FAILED_MESSAGE),
+        ):
+            handle = service.acquire()
+            reader = FakeReader.instances[-1]
+            self.assertEqual(reader.gl, mode)
+            reader.problem = problem
+            with self.assertLogs(wc.__name__, level="WARNING"), self.assertRaises(wc.ScreenSharingDenied) as caught:
+                handle.grab()
+            self.assertEqual(str(caught.exception), expected)
+            handle.close()
+            self.assertTrue(reader.stopped)
+        self.assertEqual(len(portal.started_with), 3)
+        service.acquire().close()
+        self.assertIs(FakeReader.instances[-1].gl, False)
+
+    def test_gl_upload_message_but_not_generic_flow_error_selects_linear(self):
+        for problem, expected in (
+            ("Failed to upload buffer", wc.TRY_LINEAR_MESSAGE),
+            ("Internal data stream error. streaming stopped, reason error (-5)", wc.GL_FAILED_MESSAGE),
+        ):
+            with self.subTest(problem=problem):
+                service, _, _ = self.service(gi=True)
+                with (
+                    patch.object(FakeReader, "start", side_effect=[
+                        RuntimeError("no more input formats"), RuntimeError(problem),
+                    ]),
+                    self.assertLogs(wc.__name__, level="WARNING"),
+                ):
+                    service.acquire().close()
+                    service.acquire().close()
+                self.assertEqual(service.message, expected)
 
     def test_three_startup_format_errors_exhaust_the_retries_and_reset_capture(self):
         service, portal, _ = self.service(gi=True)

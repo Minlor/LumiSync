@@ -14,9 +14,12 @@ All notable changes to LumiSync are recorded here.
 - Stop interrupts pending updates on slow lights. Music analysis keeps its
   own frame rate even when every light updates slowly.
 - On Wayland, Monitor Sync can retry with OpenGL and then request linear
-  DMA-BUF if the desktop and app cannot agree on a video format. The capture
-  log identifies each attempt. Use **Forget screen** while stopped to choose
-  another display next time (#5).
+  DMA-BUF if format negotiation or the first OpenGL frame upload fails.
+  The capture log identifies each attempt and keeps the first GStreamer
+  error. Use **Forget screen** while stopped to choose another display
+  next time (#5).
+- Timestamp PipeWire frames to prevent GStreamer from stopping after the
+  first frame on Niri builds with shared-memory screen sharing.
 - Update prompts are shorter and long button labels no longer get clipped.
 
 ## 1.1.0 — 2026-12-23

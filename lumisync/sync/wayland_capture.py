@@ -75,8 +75,8 @@ STOPPED_MESSAGE = (
 )
 NO_FRAMES_MESSAGE = "No screen frames. Start Monitor sync again and choose a screen."
 TRY_GL_MESSAGE = "Screen format unavailable. Start Monitor sync again to try OpenGL capture."
-TRY_LINEAR_MESSAGE = "OpenGL format unavailable. Start Monitor sync again to try linear DMA-BUF."
-FORMATS_FAILED_MESSAGE = "No compatible screen format found. The next Start uses standard capture."
+TRY_LINEAR_MESSAGE = "OpenGL capture failed. Start Monitor sync again to try linear DMA-BUF."
+FORMATS_FAILED_MESSAGE = "Linear DMA-BUF capture failed. The next Start uses standard capture."
 GL_FAILED_MESSAGE = (
     "OpenGL capture failed. Check the GStreamer OpenGL plug-in. "
     "The next Start uses standard capture."
@@ -342,6 +342,12 @@ GLMode = Literal[False, True, "linear"]
 _MODE_NAMES = {False: "standard", True: "OpenGL", "linear": "linear DMA-BUF"}
 
 
+def _gl_upload_failed(detail: str) -> bool:
+    # gst-launch can report the function name even if the human-readable
+    # message is localized. The follow-up PipeWire flow error (-5) is generic.
+    return "failed to upload buffer" in detail or "gst_gl_upload_element_prepare_output_buffer" in detail
+
+
 def _log_reader_error(problem: str, *, first_frame: bool, gl: GLMode) -> None:
     """Keep diagnostics from the host GStreamer process out of the UI."""
     text = re.sub(r"\x1b\[[0-9;]*m", "", problem)
@@ -393,10 +399,12 @@ def pipeline_description(fd: int, stream: PortalStream, fps: int, sink: str, *, 
     width, height = frame_size(stream)
     fps = max(1, min(144, int(fps)))
     size = f"width={width},height={height},pixel-aspect-ratio=1/1"
-    # A DRM fourcc without a modifier requests linear storage. Negotiate this
-    # at the source so a tiled buffer can never be treated as linear.
-    source = f"pipewiresrc fd={int(fd)} path={int(stream.node_id)}"
+    # Niri's shared-memory stream can reach videorate with an invalid
+    # presentation timestamp and abort GStreamer after the first frame.
+    source = f"pipewiresrc fd={int(fd)} path={int(stream.node_id)} do-timestamp=true"
     if gl == "linear":
+        # A DRM fourcc without a modifier requests linear storage. Negotiate
+        # this at the source so a tiled buffer can never be treated as linear.
         source += " ! video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=(string){XR24,AR24,XB24,AB24}"
     scale = "videoscale"
     if gl:
@@ -406,7 +414,6 @@ def pipeline_description(fd: int, stream: PortalStream, fps: int, sink: str, *, 
             "! gldownload ! video/x-raw,format=RGBA"
         )
     return (
-        # pipewiresrc timestamps its buffers itself.
         f"{source} ! videorate drop-only=true max-rate={fps} "
         f"! {scale} ! videoconvert "
         f"! video/x-raw,format=RGB,{size} "
@@ -473,6 +480,7 @@ class GstLaunchReader:
         self._size = frame_size(stream)
         self._slot = LatestFrame()
         self._process: Optional[subprocess.Popen] = None
+        self._first_error = ""
         self._errors: Deque[str] = deque(maxlen=8)
         self._ended_at: Optional[float] = None
         self._stderr_done = threading.Event()
@@ -529,7 +537,11 @@ class GstLaunchReader:
         try:
             for line in process.stderr:
                 text = line.decode("utf-8", "replace").strip()
-                if text:
+                # Shutdown can emit enough follow-up errors to evict the
+                # original failure from the bounded stderr tail.
+                if not self._first_error and (text.startswith("ERROR:") or _gl_upload_failed(text.lower())):
+                    self._first_error = text[:512]
+                elif text:
                     self._errors.append(text[:512])
         except (OSError, ValueError):
             pass  # stop() closed the pipe
@@ -546,7 +558,7 @@ class GstLaunchReader:
         # Give it a few ticks without blocking the sync loop.
         if not self._stderr_done.is_set() and time.monotonic() - self._ended_at < 0.25:
             return None
-        return " ".join(self._errors) or "the screen stream ended"
+        return " ".join((self._first_error, *self._errors)).strip() or "the screen stream ended"
 
     def stop(self) -> None:
         self._stopping = True
@@ -1034,11 +1046,13 @@ class WaylandScreenCast:
                 # by PipeWire. Ask for a new choice only on the next Start.
                 self._token_store.save(None)
                 # Try a different pipeline only on the next explicit Start.
-                # A generic stream error is not evidence of a format mismatch.
+                # A format can negotiate successfully but fail on the first
+                # GL upload. A linear layout may still work in that case.
                 detail = problem.lower()
                 format_error = "no more input formats" in detail or "not-negotiated" in detail
+                upload_error = attempted and _gl_upload_failed(detail)
                 self._gl = False
-                if not format_error:
+                if not (format_error or upload_error):
                     message = GL_FAILED_MESSAGE if attempted else NO_FRAMES_MESSAGE
                 elif attempted == "linear":
                     message = FORMATS_FAILED_MESSAGE

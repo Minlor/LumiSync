@@ -245,8 +245,11 @@ empty, the app logs a warning and checks only the release's own checksum.
 > On Wayland, choose a screen in the desktop's sharing dialog. Some desktops
 > remember your selection. Users have reported success on [Hyprland](https://github.com/Minlor/LumiSync/issues/5#issuecomment-7570619703)
 > and [KDE Plasma](https://github.com/Minlor/LumiSync/issues/5#issuecomment-7606855889).
-> GNOME and [Niri with the GNOME portal](https://github.com/Minlor/LumiSync/issues/5)
-> still need testing.
+> On [Niri with the GNOME portal](https://github.com/Minlor/LumiSync/issues/5),
+> we reproduced the capture failure on Niri 26.04. The development version
+> of LumiSync captured changing colours on a virtual display with a newer
+> Niri build that supports [shared-memory screen sharing](https://github.com/niri-wm/niri/pull/1791).
+> GNOME and physical Niri desktops still need testing.
 >
 > **Wayland changes since 1.1.0** — To switch screens, stop Monitor Sync,
 > choose **Monitor → Output → Display → Forget screen**, then start again.
@@ -255,9 +258,11 @@ empty, the app logs a warning and checks only the release's own checksum.
 > quitting LumiSync. Check that `gst-inspect-1.0 glupload` finds GStreamer's
 > OpenGL plug-in (`gstreamer1.0-gl` on Ubuntu).
 >
-> **New in 1.2.0b2** — If OpenGL also fails to negotiate a format, the next
-> prompt offers one more try. Press **Start Monitor Sync** to request a linear
-> DMA-BUF layout. This works only if the desktop and graphics driver offer it.
+> **New in 1.2.0b2** — If OpenGL also fails to negotiate a format, a brief
+> notification offers one more try. Press **Start Monitor Sync** to request
+> a linear DMA-BUF layout. This works only if the desktop and graphics driver
+> offer it. Builds after 1.2.0b2 also offer this retry when OpenGL cannot
+> upload the first frame.
 > Each attempt requires a separate Start. Once a method works, LumiSync
 > reuses it for the rest of the session.
 >
